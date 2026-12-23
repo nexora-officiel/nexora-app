@@ -1694,7 +1694,7 @@ export function CreateView({
   };
 
   return (
-    <div className="relative h-dvh bg-black text-white flex flex-col overflow-hidden select-none">
+    <div className="fixed inset-0 z-40 w-full h-dvh bg-black text-white flex flex-col overflow-hidden select-none">
       {/* Status Toast (hidden when Publish Sheet shows its own inline banner) */}
       {statusMsg && !publishSheetOpen && (
         <div className="absolute top-16 left-1/2 -translate-x-1/2 z-[60] px-4 max-w-sm w-full pointer-events-none">
@@ -2562,8 +2562,8 @@ export function CreateView({
            2. FULL-SCREEN TIKTOK CAMERA / LIVE / CRÉER STAGE
            ================================================================= */
         <>
-          {/* Rounded Full-Screen Live Camera Frame sitting cleanly above pure black bottom bar (TikTok top & bottom rounded card) */}
-          <div className="relative flex-1 min-h-0 w-full mt-[max(0.25rem,env(safe-area-inset-top))] overflow-hidden rounded-[28px] bg-black">
+          {/* Full-screen Edge-to-Edge Live Camera Frame (zero margins, zero black corner cutouts) */}
+          <div className="relative flex-1 min-h-0 w-full h-full overflow-hidden bg-black">
             {mode === 'CRÉER' ? (
               <div className="w-full h-full overflow-y-auto px-3 sm:px-6 pt-16 pb-4 bg-black">
                 <div className="max-w-3xl mx-auto rounded-2xl bg-neutral-950 border border-neutral-800 p-4 space-y-3">
@@ -2635,7 +2635,7 @@ export function CreateView({
                       return `${mirror}${scaleStr}`.trim() || undefined;
                     })(),
                   }}
-                  className="absolute top-0 left-0 w-full h-full z-[1] object-cover object-center m-0 max-h-none transition-transform duration-150 opacity-100 pointer-events-none"
+                  className="absolute inset-0 w-full h-full min-w-full min-h-full z-[1] object-cover object-center m-0 max-h-none transition-transform duration-150 opacity-100 pointer-events-none"
                 />
 
                 {/* Soft full-screen front-camera flash fill when active */}
@@ -2643,9 +2643,9 @@ export function CreateView({
                   <div className="absolute inset-0 pointer-events-none border-[18px] border-white/90 shadow-[inset_0_0_80px_rgba(255,255,255,0.55)] z-10" />
                 )}
 
-                {/* Subtle edge-only legibility gradients over the live video */}
-                <div className="pointer-events-none absolute inset-x-0 top-0 h-24 z-[5] bg-gradient-to-b from-black/35 to-transparent" />
-                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-44 z-[5] bg-gradient-to-t from-black/45 via-black/15 to-transparent" />
+                {/* Subtle edge-only legibility gradients over the full-screen live video */}
+                <div className="pointer-events-none absolute inset-x-0 top-0 h-28 z-[5] bg-gradient-to-b from-black/45 to-transparent" />
+                <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 z-[5] bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
 
                 {/* LIVE mode subtle overlay when no camera stream */}
                 {mode === 'LIVE' && !cameraActive && (
@@ -2808,7 +2808,7 @@ export function CreateView({
 
                 {/* Retouche Intensity Slider (only when Retouche active & no tray covering) */}
                 {beautyEnabled && mode !== 'LIVE' && !filtersTrayOpen && !effectsTrayOpen && !stickersTrayOpen && !isRecording && (
-                  <div className="absolute bottom-[168px] left-1/2 -translate-x-1/2 z-20 w-[68%] max-w-[260px] flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-black/50 backdrop-blur-md">
+                  <div className="absolute bottom-[calc(14.5rem+env(safe-area-inset-bottom))] left-1/2 -translate-x-1/2 z-20 w-[68%] max-w-[260px] flex items-center gap-2.5 px-3 py-1.5 rounded-full bg-black/50 backdrop-blur-md">
                     <span className="text-[11px] font-semibold text-white shrink-0">Retouche</span>
                     <input
                       type="range"
@@ -2827,7 +2827,7 @@ export function CreateView({
 
                 {/* Chic Templates Gallery when user chooses Modèles from ^ menu */}
                 {mode === 'MODÈLES' && (
-                  <div className="absolute bottom-[168px] left-3 right-3 z-30">
+                  <div className="absolute bottom-[calc(14.5rem+env(safe-area-inset-bottom))] left-3 right-3 z-30">
                     <StudioTemplatesGallery
                       selectedTemplateId={selectedTemplateId}
                       previewImageUrl={uploadedImage}
@@ -2840,7 +2840,7 @@ export function CreateView({
 
                 {/* Chic Filters Gallery */}
                 {filtersTrayOpen && (
-                  <div className="absolute bottom-[168px] left-3 right-3 z-30">
+                  <div className="absolute bottom-[calc(14.5rem+env(safe-area-inset-bottom))] left-3 right-3 z-30">
                     <StudioFiltersGallery
                       selectedFilterId={selectedFilterId}
                       filterIntensity={filterIntensity}
@@ -2858,7 +2858,7 @@ export function CreateView({
 
                 {/* Quick Effects Pop-up Tray */}
                 {effectsTrayOpen && (
-                  <div className="absolute bottom-[168px] left-3 right-3 z-30 p-2.5 rounded-2xl bg-neutral-950/90 backdrop-blur-xl border border-white/15 flex items-center gap-2 overflow-x-auto no-scrollbar shadow-2xl">
+                  <div className="absolute bottom-[calc(14.5rem+env(safe-area-inset-bottom))] left-3 right-3 z-30 p-2.5 rounded-2xl bg-neutral-950/90 backdrop-blur-xl border border-white/15 flex items-center gap-2 overflow-x-auto no-scrollbar shadow-2xl">
                     {STUDIO_EFFECTS.map((eff) => (
                       <button
                         key={eff.id}
@@ -2881,7 +2881,7 @@ export function CreateView({
 
                 {/* Quick Stickers Pop-up Tray */}
                 {stickersTrayOpen && (
-                  <div className="absolute bottom-[168px] left-3 right-3 z-30 p-2.5 rounded-2xl bg-neutral-950/90 backdrop-blur-xl border border-white/15 flex items-center gap-2 overflow-x-auto no-scrollbar">
+                  <div className="absolute bottom-[calc(14.5rem+env(safe-area-inset-bottom))] left-3 right-3 z-30 p-2.5 rounded-2xl bg-neutral-950/90 backdrop-blur-xl border border-white/15 flex items-center gap-2 overflow-x-auto no-scrollbar">
                     {STICKER_OPTIONS.map((stk) => (
                       <button
                         key={stk}
@@ -2901,7 +2901,7 @@ export function CreateView({
 
                 {/* LIVE Launch Studio overlay panel */}
                 {mode === 'LIVE' && (
-                  <div className="absolute inset-x-3 bottom-4 z-20 max-w-md mx-auto">
+                  <div className="absolute inset-x-3 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-20 max-w-md mx-auto">
                     <LiveLaunchStudio
                       currentUserAvatar={currentUserAvatar}
                       liveTitle={liveTitle}
@@ -2929,7 +2929,7 @@ export function CreateView({
             )}
 
             {/* Floating Top Header: [X]   [♪ Ajouter un son]   [Right icon-only vertical column] */}
-            <header className="absolute top-0 inset-x-0 z-30 pt-3.5 px-4 flex items-start justify-between pointer-events-none">
+            <header className="absolute top-0 inset-x-0 z-30 pt-[max(0.875rem,env(safe-area-inset-top))] px-4 flex items-start justify-between pointer-events-none">
               <button
                 type="button"
                 onClick={() => {
@@ -3186,7 +3186,7 @@ export function CreateView({
                 Mode Strip [10 min  60 s  15 s  PHOTO  TEXTE] + Shutter Row (normal OR effect-centered!) */}
             {mode !== 'LIVE' && mode !== 'CRÉER' && (
               <div
-                className="absolute inset-x-0 bottom-5 z-20 flex flex-col items-center gap-4 px-2"
+                className="absolute inset-x-0 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-20 flex flex-col items-center gap-4 px-2"
                 onTouchStart={(e) => handleModeSwipeStart(e.touches[0].clientX)}
                 onTouchEnd={(e) => handleModeSwipeEnd(e.changedTouches[0].clientX)}
               >
@@ -3495,8 +3495,14 @@ export function CreateView({
             )}
           </div>
 
-          {/* Very Bottom Pure Black Bar matching BOTH TikTok screenshots */}
-          <footer className="relative z-30 shrink-0 bg-black pt-3.5 pb-[max(1rem,env(safe-area-inset-bottom))] px-5">
+          {/* Bottom navigation bar: floating over full-screen camera, solid in SVG studio */}
+          <footer
+            className={
+              mode === 'CRÉER'
+                ? 'relative z-30 shrink-0 bg-black pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] px-5'
+                : 'absolute bottom-0 inset-x-0 z-30 bg-gradient-to-t from-black/75 via-black/35 to-transparent pt-5 pb-[max(1rem,env(safe-area-inset-bottom))] px-5'
+            }
+          >
             {selectedEffectId !== 'none' && mode !== 'LIVE' && mode !== 'CRÉER' && !isRecording ? (
               /* Screenshot 1 (5a9e1015): [Gallery]  [Bookmark | Effets | Scan pill]  [White X close] */
               <div className="max-w-md mx-auto flex items-center justify-between gap-3">
