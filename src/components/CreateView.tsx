@@ -2557,8 +2557,8 @@ export function CreateView({
            2. FULL-SCREEN TIKTOK CAMERA / LIVE / CRÉER STAGE
            ================================================================= */
         <>
-          {/* Rounded Full-Screen Live Camera Frame sitting cleanly above pure black bottom bar */}
-          <div className={`relative flex-1 min-h-0 w-full overflow-hidden rounded-b-[26px] ${mode === 'CRÉER' || mode === 'TEXTE' ? 'bg-black' : 'bg-black'}`}>
+          {/* Rounded Full-Screen Live Camera Frame sitting cleanly above pure black bottom bar (TikTok top & bottom rounded card) */}
+          <div className="relative flex-1 min-h-0 w-full mt-[max(0.25rem,env(safe-area-inset-top))] overflow-hidden rounded-[28px] bg-black">
             {mode === 'CRÉER' ? (
               <div className="w-full h-full overflow-y-auto px-3 sm:px-6 pt-16 pb-4 bg-black">
                 <div className="max-w-3xl mx-auto rounded-2xl bg-neutral-950 border border-neutral-800 p-4 space-y-3">
@@ -2956,7 +2956,7 @@ export function CreateView({
             )}
 
             {/* Floating Top Header: [X]   [♪ Ajouter un son]   [Right icon-only vertical column] */}
-            <header className="absolute top-0 inset-x-0 z-30 pt-[max(0.9rem,env(safe-area-inset-top))] px-4 flex items-start justify-between pointer-events-none">
+            <header className="absolute top-0 inset-x-0 z-30 pt-3.5 px-4 flex items-start justify-between pointer-events-none">
               <button
                 type="button"
                 onClick={() => {
@@ -2978,7 +2978,7 @@ export function CreateView({
                 <button
                   type="button"
                   onClick={() => setSoundPickerOpen(true)}
-                  className="pointer-events-auto h-10 px-4 rounded-full bg-black/75 hover:bg-black/90 backdrop-blur-md text-white text-[14px] font-semibold inline-flex items-center gap-2 max-w-[215px] shadow-md cursor-pointer"
+                  className="pointer-events-auto h-10 px-4 rounded-full bg-black/45 hover:bg-black/60 backdrop-blur-md text-white text-[14px] font-semibold inline-flex items-center gap-2 max-w-[215px] shadow-md cursor-pointer"
                 >
                   <Music className="w-3.5 h-3.5 text-white shrink-0" strokeWidth={2.4} />
                   <span className="truncate">
@@ -3217,8 +3217,8 @@ export function CreateView({
                 onTouchStart={(e) => handleModeSwipeStart(e.touches[0].clientX)}
                 onTouchEnd={(e) => handleModeSwipeEnd(e.changedTouches[0].clientX)}
               >
-                {/* Swipeable Duration / Mode Strip (clean, no zoom pill clutter over face/chest) */}
-                <div className="w-full max-w-md flex items-center justify-center gap-2 overflow-x-auto no-scrollbar px-1">
+                {/* Swipeable Duration / Mode Strip */}
+                <div className="w-full max-w-md flex items-center justify-center gap-1.5 sm:gap-2 overflow-x-auto no-scrollbar px-2">
                   {CAMERA_SUB_STRIP.map((sub) => {
                     const isSel =
                       sub.mode === 'CAMÉRA'
@@ -3232,10 +3232,10 @@ export function CreateView({
                           setMode(sub.mode);
                           if (sub.sec) setDurationSec(sub.sec);
                         }}
-                        className={`px-3.5 py-1 rounded-full text-[13.5px] font-bold whitespace-nowrap shrink-0 transition-all cursor-pointer ${
+                        className={`px-3.5 py-1 rounded-full text-[13.5px] whitespace-nowrap shrink-0 transition-all cursor-pointer ${
                           isSel
-                            ? 'bg-white text-black shadow-md'
-                            : 'text-white/95 drop-shadow-[0_1px_4px_rgba(0,0,0,0.75)] hover:text-white'
+                            ? 'bg-white text-black font-extrabold shadow-md'
+                            : 'text-white/95 font-bold drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] hover:text-white'
                         }`}
                       >
                         {sub.label}
@@ -3361,10 +3361,11 @@ export function CreateView({
                     })()}
                   </div>
                 ) : (
-                  /* Screenshot 2 (955e5005): [Empty/recording zoom] | [Big White/Red Shutter] | [Circular Face Effects] */
-                  <div className="w-full max-w-md grid grid-cols-[1fr_auto_1fr] items-center gap-2 px-1">
-                    <div className="flex items-center justify-end pr-3">
-                      {(isRecording || zoomLevel > 0.65) && mode !== 'TEXTE' ? (
+                  /* Default TikTok Shutter Row: [2 circular effects] [BIG SHUTTER] [2 circular effects] */
+                  <div className="w-full max-w-md flex items-center justify-center gap-3.5 px-2">
+                    {/* Left Slot: 2 circular effects (or Zoom pill while recording) */}
+                    <div className="flex-1 flex items-center justify-end gap-3 min-w-0">
+                      {isRecording && mode !== 'TEXTE' ? (
                         <button
                           type="button"
                           onClick={() =>
@@ -3377,6 +3378,33 @@ export function CreateView({
                         >
                           {String(zoomLevel).replace('.', ',')}x
                         </button>
+                      ) : mode !== 'TEXTE' ? (
+                        QUICK_EFFECT_CIRCLES.slice(1, 3).map((fx) => (
+                          <button
+                            key={fx.id}
+                            type="button"
+                            onClick={() => {
+                              setSelectedEffectId(fx.id);
+                              if (fx.filterId) {
+                                setSelectedFilterId(fx.filterId);
+                                setFilterIntensity(75);
+                              }
+                            }}
+                            aria-label={`Effet ${fx.label}`}
+                            title={fx.label}
+                            className="w-[46px] h-[46px] rounded-full overflow-hidden shrink-0 ring-1 ring-white/30 shadow-lg cursor-pointer transition-transform active:scale-90"
+                          >
+                            <img
+                              src={currentUserAvatar || fx.image}
+                              alt={fx.label}
+                              style={{
+                                objectPosition: currentUserAvatar ? '50% 30%' : fx.objectPos,
+                                filter: fx.css || undefined,
+                              }}
+                              className="w-full h-full object-cover object-center"
+                            />
+                          </button>
+                        ))
                       ) : null}
                     </div>
 
@@ -3393,7 +3421,7 @@ export function CreateView({
                               ? 'Continuer'
                               : 'Filmer la vidéo'
                       }
-                      className="relative w-[84px] h-[84px] rounded-full flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+                      className="relative w-[84px] h-[84px] rounded-full flex items-center justify-center shrink-0 cursor-pointer active:scale-95 transition-transform"
                     >
                       <svg className="absolute inset-0 w-full h-full -rotate-90" viewBox="0 0 84 84">
                         <circle
@@ -3402,7 +3430,7 @@ export function CreateView({
                           r="39"
                           fill="none"
                           stroke="rgba(255,255,255,0.95)"
-                          strokeWidth="4.2"
+                          strokeWidth="3.5"
                         />
                         {isRecording && (
                           <circle
@@ -3411,7 +3439,7 @@ export function CreateView({
                             r="39"
                             fill="none"
                             stroke="#FE2C55"
-                            strokeWidth="4.2"
+                            strokeWidth="3.5"
                             strokeLinecap="round"
                             strokeDasharray={2 * Math.PI * 39}
                             strokeDashoffset={
@@ -3426,14 +3454,14 @@ export function CreateView({
                       {isRecording ? (
                         <span className="w-7 h-7 rounded-md bg-[#FE2C55] shadow-md" />
                       ) : mode === 'PHOTO' || mode === 'TEXTE' ? (
-                        <span className="w-[68px] h-[68px] rounded-full bg-white shadow-inner" />
+                        <span className="w-[66px] h-[66px] rounded-full bg-white shadow-inner" />
                       ) : (
-                        <span className="w-[68px] h-[68px] rounded-full bg-[#FE2C55] shadow-inner" />
+                        <span className="w-[66px] h-[66px] rounded-full bg-[#FE2C55] shadow-inner" />
                       )}
                     </button>
 
-                    {/* Right slot: Circular Face Effects carousel matching TikTok */}
-                    <div className="flex flex-col items-start gap-1 pl-3 overflow-hidden">
+                    {/* Right Slot: 2 circular effects (or Pause / Suivant when recording or text) */}
+                    <div className="flex-1 flex items-center justify-start gap-3 min-w-0">
                       {isRecording ? (
                         <button
                           type="button"
@@ -3459,49 +3487,34 @@ export function CreateView({
                         >
                           Suivant
                         </button>
-                      ) : (
-                        <>
-                          <div className="flex items-center gap-2.5 overflow-x-auto no-scrollbar pr-1">
-                            {QUICK_EFFECT_CIRCLES.slice(1).map((fx) => (
-                              <button
-                                key={fx.id}
-                                type="button"
-                                onClick={() => {
-                                  setSelectedEffectId(fx.id);
-                                  if (fx.filterId) {
-                                    setSelectedFilterId(fx.filterId);
-                                    setFilterIntensity(75);
-                                  }
-                                }}
-                                aria-label={`Effet ${fx.label}`}
-                                title={fx.label}
-                                className="relative w-11 h-11 rounded-full overflow-hidden shrink-0 border-2 border-white/80 cursor-pointer transition-transform active:scale-90 shadow-md"
-                              >
-                                <img
-                                  src={currentUserAvatar || fx.image}
-                                  alt={fx.label}
-                                  style={{
-                                    objectPosition: currentUserAvatar ? '50% 30%' : fx.objectPos,
-                                    filter: fx.css || undefined,
-                                  }}
-                                  className="w-full h-full object-cover"
-                                />
-                              </button>
-                            ))}
-                          </div>
+                      ) : mode !== 'TEXTE' ? (
+                        QUICK_EFFECT_CIRCLES.slice(3, 5).map((fx) => (
                           <button
+                            key={fx.id}
                             type="button"
                             onClick={() => {
-                              setEffectsTrayOpen((v) => !v);
-                              setFiltersTrayOpen(false);
-                              setStickersTrayOpen(false);
+                              setSelectedEffectId(fx.id);
+                              if (fx.filterId) {
+                                setSelectedFilterId(fx.filterId);
+                                setFilterIntensity(75);
+                              }
                             }}
-                            className="text-[11px] font-semibold text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.8)] pl-1 cursor-pointer"
+                            aria-label={`Effet ${fx.label}`}
+                            title={fx.label}
+                            className="w-[46px] h-[46px] rounded-full overflow-hidden shrink-0 ring-1 ring-white/30 shadow-lg cursor-pointer transition-transform active:scale-90"
                           >
-                            Effets
+                            <img
+                              src={currentUserAvatar || fx.image}
+                              alt={fx.label}
+                              style={{
+                                objectPosition: currentUserAvatar ? '50% 30%' : fx.objectPos,
+                                filter: fx.css || undefined,
+                              }}
+                              className="w-full h-full object-cover object-center"
+                            />
                           </button>
-                        </>
-                      )}
+                        ))
+                      ) : null}
                     </div>
                   </div>
                 )}
@@ -3595,24 +3608,29 @@ export function CreateView({
                 </button>
               </div>
             ) : (
-              /* Screenshot 2 (955e5005): [Gallery]   LIVE   CAMÉRA   CRÉER */
+              /* TikTok bottom bar: [Stacked Gallery]   LIVE   CAMÉRA   CRÉER */
               <div className="max-w-md mx-auto grid grid-cols-[44px_1fr_44px] items-center">
                 <label
                   title="Importer depuis la galerie"
                   aria-label="Importer depuis la galerie"
-                  className="relative w-10 h-10 rounded-lg overflow-hidden border-2 border-white/85 bg-neutral-900 flex items-center justify-center cursor-pointer active:scale-90 transition-transform"
+                  className="relative w-10 h-10 cursor-pointer active:scale-90 transition-transform"
                 >
-                  {uploadingMedia ? (
-                    <Loader2 className="w-4 h-4 animate-spin text-[#25F4EE]" />
-                  ) : (
-                    <>
+                  {/* Subtle stacked back card peek */}
+                  <span
+                    aria-hidden="true"
+                    className="absolute -right-1 top-1 w-9 h-8 rounded-[7px] bg-neutral-700/80 border border-white/30 rotate-6"
+                  />
+                  <span className="relative block w-9 h-9 rounded-[8px] overflow-hidden border-[1.75px] border-white bg-neutral-900 flex items-center justify-center shadow-md">
+                    {uploadingMedia ? (
+                      <Loader2 className="w-4 h-4 animate-spin text-[#25F4EE]" />
+                    ) : (
                       <img
                         src={currentUserAvatar || '/assets/images/creator-filming.jpg'}
                         alt=""
-                        className="w-full h-full object-cover"
+                        className="w-full h-full object-cover object-center"
                       />
-                    </>
-                  )}
+                    )}
+                  </span>
                   <input
                     type="file"
                     accept="image/*,video/*"
