@@ -1,0 +1,161 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+    --font-sans: 'DM Sans', system-ui, -apple-system, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --nexora-pink: #fe2c55;
+    --nexora-cyan: #25f4ee;
+  }
+
+  html, body {
+    font-family: var(--font-sans);
+    overscroll-behavior-y: none;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  .font-mono-num {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  button:focus-visible,
+  a:focus-visible,
+  input:focus-visible,
+  select:focus-visible,
+  textarea:focus-visible {
+    outline: 2px solid var(--nexora-pink);
+    outline-offset: 2px;
+  }
+}
+
+/* Hide scrollbars cleanly for vertical TikTok-style feed and horizontal tab strips */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes spin-slow {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-spin-slow {
+  animation: spin-slow 6s linear infinite;
+}
+
+@keyframes marquee-scroll {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.animate-marquee {
+  display: inline-flex;
+  white-space: nowrap;
+  animation: marquee-scroll 10s linear infinite;
+}
+
+@keyframes heart-burst {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.4) rotate(-12deg);
+  }
+  25% {
+    opacity: 1;
+    transform: translate(-50%, -65%) scale(1.25) rotate(6deg);
+  }
+  70% {
+    opacity: 0.95;
+    transform: translate(-50%, -95%) scale(1.05) rotate(-4deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -135%) scale(1.3) rotate(0deg);
+  }
+}
+
+.animate-heart-burst {
+  animation: heart-burst 0.75s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes live-heart-float {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.65);
+  }
+  18% {
+    opacity: 1;
+    transform: translate3d(-4px, -24px, 0) scale(1.08);
+  }
+  65% {
+    opacity: 0.85;
+    transform: translate3d(6px, -110px, 0) scale(0.95);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-2px, -195px, 0) scale(0.8);
+  }
+}
+
+.animate-live-heart {
+  animation: live-heart-float 1.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes gift-banner-slide {
+  0% {
+    opacity: 0;
+    transform: translate3d(-28px, 0, 0) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.animate-gift-banner {
+  animation: gift-banner-slide 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes sheet-slide-up {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 24px, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-sheet-up {
+  animation: sheet-slide-up 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-spin-slow,
+  .animate-marquee,
+  .animate-heart-burst,
+  .animate-live-heart,
+  .animate-gift-banner,
+  .animate-sheet-up {
+    animation: none;
+  }
+}

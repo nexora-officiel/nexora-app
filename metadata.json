@@ -1,0 +1,11 @@
+{
+  "name": "NEXORA",
+  "description": "NEXORA — Vidéos courtes en plein écran, Studio créateur, Monétisation et paiements locaux adaptés aux 15 pays éligibles.",
+  "requestFramePermissions": [
+    "camera",
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

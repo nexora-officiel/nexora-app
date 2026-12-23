@@ -1,0 +1,14 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+.nexora-*.json
+.nexora-session-secret
+.nexora-uploads/
+dev-dist/
+public/assets/aistudio/*.mp4
+public/assets/aistudio/Screenshot_*.jpg
