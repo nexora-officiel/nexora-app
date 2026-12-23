@@ -79,7 +79,6 @@ import {
   getMediaFitMode,
   getVerticalCropStyle,
   renderVertical916ImageBlob,
-  shouldUseContainFit,
   VerticalCropState,
 } from '../utils/mediaFit';
 import { useBackHandler } from '../utils/backNavigation';
@@ -195,35 +194,35 @@ const QUICK_EFFECT_CIRCLES: Array<{
   },
   {
     id: 'golden-halo',
-    label: 'Doré',
-    image: '/assets/images/creators-collab.jpg',
-    objectPos: '42% 30%',
-    css: 'brightness(1.08) sepia(0.18) saturate(1.25)',
-    filterId: 'afro-luxe',
+    label: 'Noir & Blanc',
+    image: '/assets/images/creator-filming.jpg',
+    objectPos: '58% 22%',
+    css: 'grayscale(1) contrast(1.18) brightness(1.04)',
+    filterId: 'cinema-35mm',
   },
   {
     id: 'studio-glow',
-    label: 'Éclat',
+    label: 'Doré',
     image: '/assets/images/creators-collab.jpg',
-    objectPos: '63% 28%',
-    css: 'brightness(1.14) contrast(1.08) saturate(1.12)',
-    filterId: 'eclat-peau',
+    objectPos: '42% 28%',
+    css: 'brightness(1.08) sepia(0.24) saturate(1.3)',
+    filterId: 'afro-luxe',
   },
   {
     id: 'prism-cyan',
-    label: 'Néon',
-    image: '/assets/images/creator-filming.jpg',
-    objectPos: '58% 22%',
-    css: 'hue-rotate(16deg) saturate(1.48) contrast(1.15)',
-    filterId: 'neon-abidjan',
+    label: 'Éclat',
+    image: '/assets/images/creators-collab.jpg',
+    objectPos: '63% 26%',
+    css: 'brightness(1.14) contrast(1.08) saturate(1.18)',
+    filterId: 'eclat-peau',
   },
   {
     id: 'retro-grain',
-    label: 'Rétro',
-    image: '/assets/images/creators-collab.jpg',
-    objectPos: '42% 30%',
-    css: 'sepia(0.28) contrast(1.2) saturate(0.88)',
-    filterId: 'cinema-35mm',
+    label: 'Néon',
+    image: '/assets/images/video-quality.jpg',
+    objectPos: '50% 30%',
+    css: 'hue-rotate(14deg) saturate(1.45) contrast(1.12)',
+    filterId: 'neon-abidjan',
   },
 ];
 
@@ -332,7 +331,6 @@ export function CreateView({
   const [gradingTrayOpen, setGradingTrayOpen] = useState(false);
   const [trimTrayOpen, setTrimTrayOpen] = useState(false);
   const [fitMode, setFitMode] = useState<'cover' | 'contain'>('cover');
-  const [liveCameraNeedsContain, setLiveCameraNeedsContain] = useState<boolean>(false);
   const [photoCrop, setPhotoCrop] = useState<VerticalCropState>(DEFAULT_VERTICAL_CROP);
   const [hasAdjustedCrop, setHasAdjustedCrop] = useState(false);
   const cropStageRef = useRef<HTMLDivElement | null>(null);
@@ -461,7 +459,6 @@ export function CreateView({
   const [cameraError, setCameraError] = useState<boolean>(false);
   const startingCameraRef = useRef<Promise<boolean> | null>(null);
   const cameraStageRef = useRef<HTMLDivElement | null>(null);
-  const ambientCameraVideoRef = useRef<HTMLVideoElement | null>(null);
   const ambientPreviewVideoRef = useRef<HTMLVideoElement | null>(null);
   const pinchStartDistRef = useRef<number | null>(null);
   const pinchStartZoomRef = useRef<number>(0.5);
@@ -846,16 +843,22 @@ export function CreateView({
           streamRef.current.getTracks().forEach((t) => t.stop());
           streamRef.current = null;
         }
+        // Request native portrait 3:4 first so mobile camera sensors deliver their widest
+        // full field of view (head, shoulders, background) instead of cropping into the face.
+        const widePortrait: MediaTrackConstraints = {
+          facingMode: { ideal: nextFacing },
+          width: { ideal: 960 },
+          height: { ideal: 1280 },
+          frameRate: { ideal: 30, max: 60 },
+        };
         const hdVertical: MediaTrackConstraints = {
           facingMode: { ideal: nextFacing },
           width: { ideal: 720 },
           height: { ideal: 1280 },
-          aspectRatio: { ideal: 9 / 16 },
           frameRate: { ideal: 30, max: 60 },
         };
         const simpleFacing: MediaTrackConstraints = {
           facingMode: { ideal: nextFacing },
-          aspectRatio: { ideal: 9 / 16 },
         };
 
         // Check permission API once so we remember previous grants cleanly
@@ -880,6 +883,8 @@ export function CreateView({
         }
 
         const attempts: MediaStreamConstraints[] = [
+          ...(micAllowed ? [{ video: widePortrait, audio: true }] : []),
+          { video: widePortrait, audio: false },
           ...(micAllowed ? [{ video: hdVertical, audio: true }] : []),
           { video: hdVertical, audio: false },
           ...(micAllowed ? [{ video: simpleFacing, audio: true }] : []),
@@ -2602,44 +2607,12 @@ export function CreateView({
                 ref={cameraStageRef}
                 className="relative w-full h-full overflow-hidden bg-black touch-pan-y"
               >
-                {liveCameraNeedsContain && (
-                  <video
-                    ref={(el) => {
-                      ambientCameraVideoRef.current = el;
-                      if (el && streamRef.current && el.srcObject !== streamRef.current) {
-                        el.srcObject = streamRef.current;
-                        void el.play().catch(() => {});
-                      }
-                    }}
-                    autoPlay
-                    muted
-                    playsInline
-                    aria-hidden="true"
-                    style={{
-                      filter: `${activeFilterCss ? `${activeFilterCss} ` : ''}blur(28px) brightness(0.92)`.trim(),
-                      transform: facingMode === 'user' ? 'scaleX(-1) scale(1.25)' : 'scale(1.25)',
-                    }}
-                    className="absolute inset-0 w-full h-full z-0 object-cover object-center pointer-events-none"
-                  />
-                )}
                 <video
                   ref={(el) => {
                     videoPreviewRef.current = el;
                     if (el && streamRef.current && el.srcObject !== streamRef.current) {
                       el.srcObject = streamRef.current;
                       void el.play().catch(() => {});
-                    }
-                  }}
-                  onLoadedMetadata={(e) => {
-                    const v = e.currentTarget;
-                    if (v.videoWidth > 0 && v.videoHeight > 0) {
-                      setLiveCameraNeedsContain(shouldUseContainFit(v.videoWidth, v.videoHeight));
-                    }
-                  }}
-                  onResize={(e) => {
-                    const v = e.currentTarget;
-                    if (v.videoWidth > 0 && v.videoHeight > 0) {
-                      setLiveCameraNeedsContain(shouldUseContainFit(v.videoWidth, v.videoHeight));
                     }
                   }}
                   autoPlay
@@ -3289,10 +3262,10 @@ export function CreateView({
                             className="w-12 h-12 rounded-full overflow-hidden shrink-0 border-2 border-white/75 cursor-pointer active:scale-90 transition-transform shadow-md"
                           >
                             <img
-                              src={currentUserAvatar || prevFx.image}
+                              src={prevFx.image}
                               alt={prevFx.label}
                               style={{
-                                objectPosition: currentUserAvatar ? '50% 30%' : prevFx.objectPos,
+                                objectPosition: prevFx.objectPos,
                                 filter: prevFx.css || undefined,
                               }}
                               className="w-full h-full object-cover"
@@ -3312,10 +3285,10 @@ export function CreateView({
                           >
                             <span className="block w-full h-full rounded-full overflow-hidden border-2 border-black/10">
                               <img
-                                src={currentUserAvatar || activeFx.image}
+                                src={activeFx.image}
                                 alt={activeFx.label}
                                 style={{
-                                  objectPosition: currentUserAvatar ? '50% 30%' : activeFx.objectPos,
+                                  objectPosition: activeFx.objectPos,
                                   filter: activeFx.css || undefined,
                                 }}
                                 className="w-full h-full object-cover"
@@ -3330,10 +3303,10 @@ export function CreateView({
                             className="w-12 h-12 rounded-full overflow-hidden shrink-0 border-2 border-white/75 cursor-pointer active:scale-90 transition-transform shadow-md"
                           >
                             <img
-                              src={currentUserAvatar || nextFx.image}
+                              src={nextFx.image}
                               alt={nextFx.label}
                               style={{
-                                objectPosition: currentUserAvatar ? '50% 30%' : nextFx.objectPos,
+                                objectPosition: nextFx.objectPos,
                                 filter: nextFx.css || undefined,
                               }}
                               className="w-full h-full object-cover"
@@ -3347,10 +3320,10 @@ export function CreateView({
                             className="hidden sm:block w-11 h-11 rounded-full overflow-hidden shrink-0 border-2 border-white/60 opacity-85 cursor-pointer active:scale-90 transition-transform"
                           >
                             <img
-                              src={currentUserAvatar || afterNextFx.image}
+                              src={afterNextFx.image}
                               alt={afterNextFx.label}
                               style={{
-                                objectPosition: currentUserAvatar ? '50% 30%' : afterNextFx.objectPos,
+                                objectPosition: afterNextFx.objectPos,
                                 filter: afterNextFx.css || undefined,
                               }}
                               className="w-full h-full object-cover"
@@ -3395,13 +3368,13 @@ export function CreateView({
                             className="w-[46px] h-[46px] rounded-full overflow-hidden shrink-0 ring-1 ring-white/30 shadow-lg cursor-pointer transition-transform active:scale-90"
                           >
                             <img
-                              src={currentUserAvatar || fx.image}
+                              src={fx.image}
                               alt={fx.label}
                               style={{
-                                objectPosition: currentUserAvatar ? '50% 30%' : fx.objectPos,
+                                objectPosition: fx.objectPos,
                                 filter: fx.css || undefined,
                               }}
-                              className="w-full h-full object-cover object-center"
+                              className="w-full h-full object-cover"
                             />
                           </button>
                         ))
@@ -3504,13 +3477,13 @@ export function CreateView({
                             className="w-[46px] h-[46px] rounded-full overflow-hidden shrink-0 ring-1 ring-white/30 shadow-lg cursor-pointer transition-transform active:scale-90"
                           >
                             <img
-                              src={currentUserAvatar || fx.image}
+                              src={fx.image}
                               alt={fx.label}
                               style={{
-                                objectPosition: currentUserAvatar ? '50% 30%' : fx.objectPos,
+                                objectPosition: fx.objectPos,
                                 filter: fx.css || undefined,
                               }}
-                              className="w-full h-full object-cover object-center"
+                              className="w-full h-full object-cover"
                             />
                           </button>
                         ))
