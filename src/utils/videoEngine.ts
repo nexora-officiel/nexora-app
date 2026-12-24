@@ -1,33 +1,90 @@
 import type { NetworkProfileState, ResolvedVideoQuality } from '../types/nexora';
 
-const VIDEO_CACHE_NAME = 'nexora-video-cache-v1';
-const CACHE_META_STORAGE_KEY = 'nexora_video_cache_metrics_v1';
+const VIDEO_CACHE_NAME = 'nexora-video-cache-v2';
+const IMAGE_CACHE_NAME = 'nexora-image-cache-v2';
+const CACHE_META_STORAGE_KEY = 'nexora_video_cache_metrics_v2';
 const MAX_OBJECT_URLS = 16;
-const MAX_CACHE_ENTRIES_NORMAL = 24;
-const MAX_CACHE_ENTRIES_SAVER = 12;
+const MAX_CACHE_ENTRIES_NORMAL = 28;
+const MAX_CACHE_ENTRIES_SAVER = 14;
 const MAX_CACHEABLE_BYTES_NORMAL = 6 * 1024 * 1024;
-const MAX_CACHEABLE_BYTES_SAVER = 2.5 * 1024 * 1024;
+const MAX_CACHEABLE_BYTES_SAVER = 1.5 * 1024 * 1024;
+
+export const VIDEO_QUALITY_OPTIONS: ReadonlyArray<{
+  id: ResolvedVideoQuality;
+  label: string;
+  shortLabel: string;
+  approxMbPerMin: string;
+}> = [
+  { id: '144p', label: '144p (Ultra éco)', shortLabel: '144p', approxMbPerMin: '~0,7 Mo/min' },
+  { id: '240p', label: '240p (Éco)', shortLabel: '240p', approxMbPerMin: '~1,3 Mo/min' },
+  { id: '360p', label: '360p (Légère)', shortLabel: '360p', approxMbPerMin: '~2,4 Mo/min' },
+  { id: '480p', label: '480p (Moyenne)', shortLabel: '480p', approxMbPerMin: '~4,2 Mo/min' },
+  { id: '720p', label: '720p (HD)', shortLabel: '720p', approxMbPerMin: '~8,7 Mo/min' },
+  { id: '1080p', label: '1080p (Full HD)', shortLabel: '1080p', approxMbPerMin: '~16,8 Mo/min' },
+];
+
+export function formatQualityLabel(q: ResolvedVideoQuality): string {
+  switch (q) {
+    case '144p':
+      return '144p';
+    case '240p':
+      return '240p';
+    case '360p':
+      return '360p';
+    case '480p':
+      return '480p';
+    case '720p':
+      return '720p';
+    case '1080p':
+      return '1080p';
+    default:
+      return '480p';
+  }
+}
 
 interface CacheStatsStore {
   bytesSaved: number;
+  bytesDownloaded: number;
   cacheHits: number;
 }
 
 const objectUrlRegistry = new Map<string, string>();
 const inFlightCacheRequests = new Map<string, Promise<void>>();
 const prefetchedUrls = new Set<string>();
+let activeCdnBaseUrl = '';
+
+export function setMediaCdnBaseUrl(rawUrl: string | undefined): void {
+  const clean = (rawUrl || '').trim().replace(/\/+$/, '');
+  if (!clean) {
+    activeCdnBaseUrl = '';
+    return;
+  }
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      activeCdnBaseUrl = clean;
+    }
+  } catch {
+    activeCdnBaseUrl = '';
+  }
+}
+
+export function getMediaCdnBaseUrl(): string {
+  return activeCdnBaseUrl;
+}
 
 function readStatsStore(): CacheStatsStore {
   try {
     const raw = localStorage.getItem(CACHE_META_STORAGE_KEY);
-    if (!raw) return { bytesSaved: 0, cacheHits: 0 };
+    if (!raw) return { bytesSaved: 0, bytesDownloaded: 0, cacheHits: 0 };
     const parsed = JSON.parse(raw) as Partial<CacheStatsStore>;
     return {
       bytesSaved: Number(parsed.bytesSaved) || 0,
+      bytesDownloaded: Number(parsed.bytesDownloaded) || 0,
       cacheHits: Number(parsed.cacheHits) || 0,
     };
   } catch {
-    return { bytesSaved: 0, cacheHits: 0 };
+    return { bytesSaved: 0, bytesDownloaded: 0, cacheHits: 0 };
   }
 }
 
@@ -43,7 +100,18 @@ export function recordCacheHit(bytesEstimate: number): void {
   const prev = readStatsStore();
   writeStatsStore({
     bytesSaved: prev.bytesSaved + Math.max(0, bytesEstimate),
+    bytesDownloaded: prev.bytesDownloaded,
     cacheHits: prev.cacheHits + 1,
+  });
+}
+
+export function recordBytesTransferred(bytes: number, estimatedSavedBytes = 0): void {
+  if (bytes <= 0 && estimatedSavedBytes <= 0) return;
+  const prev = readStatsStore();
+  writeStatsStore({
+    bytesSaved: prev.bytesSaved + Math.max(0, estimatedSavedBytes),
+    bytesDownloaded: prev.bytesDownloaded + Math.max(0, bytes),
+    cacheHits: prev.cacheHits,
   });
 }
 
@@ -61,10 +129,18 @@ export function buildAdaptiveMediaUrl(
     return rawUrl;
   }
   const base = rawUrl.split('?')[0];
+  const originPrefix = activeCdnBaseUrl ? activeCdnBaseUrl : '';
   if (opts?.poster) {
-    return `${base}?poster=1`;
+    return `${originPrefix}${base}?poster=1`;
   }
-  return `${base}?quality=${quality}`;
+  return `${originPrefix}${base}?quality=${quality}`;
+}
+
+function stripCdnPrefixForCacheKey(url: string): string {
+  if (activeCdnBaseUrl && url.startsWith(activeCdnBaseUrl)) {
+    return url.slice(activeCdnBaseUrl.length);
+  }
+  return url;
 }
 
 function touchObjectUrl(cacheKey: string, blob: Blob): string {
@@ -96,27 +172,30 @@ function touchObjectUrl(cacheKey: string, blob: Blob): string {
 export async function getCachedMediaObjectUrl(
   targetUrl: string | undefined
 ): Promise<string | null> {
-  if (!targetUrl || !targetUrl.startsWith('/api/media/')) return null;
-  const inMem = objectUrlRegistry.get(targetUrl);
+  if (!targetUrl) return null;
+  const rel = stripCdnPrefixForCacheKey(targetUrl);
+  if (!rel.startsWith('/api/media/')) return null;
+
+  const inMem = objectUrlRegistry.get(rel);
   if (inMem) {
-    recordCacheHit(350_000);
+    recordCacheHit(240_000);
     return inMem;
   }
   if (typeof window === 'undefined' || !('caches' in window)) return null;
   try {
     const cache = await window.caches.open(VIDEO_CACHE_NAME);
-    const match = await cache.match(targetUrl);
+    const match = await cache.match(rel);
     if (!match) return null;
     const blob = await match.blob();
     if (!blob || blob.size === 0) return null;
     recordCacheHit(blob.size);
-    return touchObjectUrl(targetUrl, blob);
+    return touchObjectUrl(rel, blob);
   } catch {
     return null;
   }
 }
 
-async function trimVideoCacheLru(cache: Cache, maxEntries: number): Promise<void> {
+async function trimCacheLru(cache: Cache, maxEntries: number): Promise<void> {
   try {
     const keys = await cache.keys();
     if (keys.length <= maxEntries) return;
@@ -137,28 +216,29 @@ export async function cacheFullMediaInBackground(
     signal?: AbortSignal;
   }
 ): Promise<void> {
+  const relKey = stripCdnPrefixForCacheKey(targetUrl);
   if (
     !options.smartCacheEnabled ||
-    !targetUrl.startsWith('/api/media/') ||
+    !relKey.startsWith('/api/media/') ||
     typeof window === 'undefined' ||
     !('caches' in window)
   ) {
     return;
   }
 
-  if (inFlightCacheRequests.has(targetUrl)) {
-    return inFlightCacheRequests.get(targetUrl);
+  if (inFlightCacheRequests.has(relKey)) {
+    return inFlightCacheRequests.get(relKey);
   }
 
   const job = (async () => {
     try {
       const cache = await window.caches.open(VIDEO_CACHE_NAME);
-      const existing = await cache.match(targetUrl);
+      const existing = await cache.match(relKey);
       if (existing) return;
 
       const res = await fetch(targetUrl, {
         signal: options.signal,
-        credentials: 'same-origin',
+        credentials: activeCdnBaseUrl ? 'omit' : 'same-origin',
       });
       if (!res.ok || res.status === 206) return;
 
@@ -169,8 +249,9 @@ export async function cacheFullMediaInBackground(
       const blob = await res.blob();
       if (blob.size === 0 || blob.size > cap) return;
 
+      recordBytesTransferred(blob.size);
       await cache.put(
-        targetUrl,
+        relKey,
         new Response(blob, {
           status: 200,
           headers: {
@@ -179,19 +260,51 @@ export async function cacheFullMediaInBackground(
           },
         })
       );
-      await trimVideoCacheLru(
+      await trimCacheLru(
         cache,
         options.dataSaver ? MAX_CACHE_ENTRIES_SAVER : MAX_CACHE_ENTRIES_NORMAL
       );
     } catch {
       // Aborted on fast swipe or network error — ignore cleanly
     } finally {
-      inFlightCacheRequests.delete(targetUrl);
+      inFlightCacheRequests.delete(relKey);
     }
   })();
 
-  inFlightCacheRequests.set(targetUrl, job);
+  inFlightCacheRequests.set(relKey, job);
   return job;
+}
+
+async function warmImageOnce(imageUrl: string, signal: AbortSignal): Promise<void> {
+  const relKey = stripCdnPrefixForCacheKey(imageUrl);
+  if (prefetchedUrls.has(relKey)) return;
+  try {
+    if (typeof window !== 'undefined' && 'caches' in window) {
+      const cache = await window.caches.open(IMAGE_CACHE_NAME);
+      const hit = await cache.match(relKey);
+      if (hit) {
+        prefetchedUrls.add(relKey);
+        return;
+      }
+      const res = await fetch(imageUrl, {
+        signal,
+        credentials: activeCdnBaseUrl ? 'omit' : 'same-origin',
+      });
+      if (res.ok && res.status === 200) {
+        const clone = res.clone();
+        const len = Number(res.headers.get('content-length') || 0);
+        if (len > 0) recordBytesTransferred(len);
+        await cache.put(relKey, clone);
+        await trimCacheLru(cache, 90);
+        prefetchedUrls.add(relKey);
+      }
+      return;
+    }
+    const res = await fetch(imageUrl, { signal, credentials: 'same-origin' });
+    if (res.ok) prefetchedUrls.add(relKey);
+  } catch {
+    // Aborted on swipe or offline
+  }
 }
 
 export async function preloadNextSlideMedia(params: {
@@ -199,38 +312,35 @@ export async function preloadNextSlideMedia(params: {
   imageUrl?: string;
   quality: ResolvedVideoQuality;
   depth: NetworkProfileState['preloadDepth'];
+  preloadBytesLimit?: number;
   smartCacheEnabled: boolean;
   dataSaver: boolean;
   signal: AbortSignal;
 }): Promise<void> {
-  const { videoUrl, imageUrl, quality, depth, smartCacheEnabled, dataSaver, signal } = params;
+  const {
+    videoUrl,
+    imageUrl,
+    quality,
+    depth,
+    preloadBytesLimit = 160 * 1024,
+    smartCacheEnabled,
+    dataSaver,
+    signal,
+  } = params;
   if (depth === 'none' || signal.aborted) return;
 
-  // Always warm lightweight poster/image when allowed
-  if (imageUrl && !imageUrl.startsWith('data:') && !prefetchedUrls.has(imageUrl)) {
-    try {
-      await fetch(
-        buildAdaptiveMediaUrl(imageUrl, quality) || imageUrl,
-        { signal, credentials: 'same-origin' }
-      );
-      prefetchedUrls.add(imageUrl);
-    } catch {
-      if (signal.aborted) return;
-    }
+  // 1. Always warm lightweight compressed WebP/JPEG image when allowed
+  if (imageUrl && !imageUrl.startsWith('data:')) {
+    const adaptedImageUrl = buildAdaptiveMediaUrl(imageUrl, quality) || imageUrl;
+    await warmImageOnce(adaptedImageUrl, signal);
+    if (signal.aborted) return;
   }
 
+  // 2. In Data Saver / poster-only mode, NEVER download upcoming video bytes
   if (!videoUrl || depth === 'poster_only' || signal.aborted) {
-    // Optionally warm tiny JPEG poster thumbnail for uploaded video
     if (videoUrl?.startsWith('/api/media/') && depth === 'poster_only') {
       const posterUrl = buildAdaptiveMediaUrl(videoUrl, quality, { poster: true });
-      if (posterUrl && !prefetchedUrls.has(posterUrl)) {
-        try {
-          await fetch(posterUrl, { signal, credentials: 'same-origin' });
-          prefetchedUrls.add(posterUrl);
-        } catch {
-          // Ignore
-        }
-      }
+      if (posterUrl) await warmImageOnce(posterUrl, signal);
     }
     return;
   }
@@ -247,20 +357,22 @@ export async function preloadNextSlideMedia(params: {
     return;
   }
 
-  // depth === 'initial_chunk': fetch only first 256 KB (moov atom + first ~3s frames)
-  if (
-    adaptedVideoUrl.startsWith('/api/media/') &&
-    !prefetchedUrls.has(adaptedVideoUrl)
-  ) {
+  // depth === 'initial_chunk': fetch ONLY the small progressive head chunk matching active quality tier
+  const relKey = stripCdnPrefixForCacheKey(adaptedVideoUrl);
+  if (relKey.startsWith('/api/media/') && !prefetchedUrls.has(relKey)) {
+    const endByte = Math.max(64 * 1024 - 1, Math.min(512 * 1024 - 1, preloadBytesLimit - 1));
     try {
       const res = await fetch(adaptedVideoUrl, {
-        headers: { Range: 'bytes=0-262143' },
+        headers: { Range: `bytes=0-${endByte}` },
         signal,
-        credentials: 'same-origin',
+        credentials: activeCdnBaseUrl ? 'omit' : 'same-origin',
       });
       if (res.ok || res.status === 206) {
-        await res.arrayBuffer();
-        prefetchedUrls.add(adaptedVideoUrl);
+        const buf = await res.arrayBuffer();
+        const totalBytes = Number(res.headers.get('x-nexora-bytes-total') || 0);
+        const saved = totalBytes > buf.byteLength ? Math.min(totalBytes - buf.byteLength, 0) : 0;
+        recordBytesTransferred(buf.byteLength, saved);
+        prefetchedUrls.add(relKey);
       }
     } catch {
       // Aborted on swipe or offline
@@ -270,7 +382,9 @@ export async function preloadNextSlideMedia(params: {
 
 export interface VideoCacheMetrics {
   cachedEntries: number;
+  imageEntries: number;
   cacheSizeBytes: number;
+  bytesDownloadedSession: number;
   bytesSavedEstimate: number;
   cacheHits: number;
 }
@@ -280,37 +394,48 @@ export async function getVideoCacheMetrics(): Promise<VideoCacheMetrics> {
   if (typeof window === 'undefined' || !('caches' in window)) {
     return {
       cachedEntries: 0,
+      imageEntries: 0,
       cacheSizeBytes: 0,
+      bytesDownloadedSession: stats.bytesDownloaded,
       bytesSavedEstimate: stats.bytesSaved,
       cacheHits: stats.cacheHits,
     };
   }
   try {
-    const cache = await window.caches.open(VIDEO_CACHE_NAME);
-    const keys = await cache.keys();
+    const [videoCache, imageCache] = await Promise.all([
+      window.caches.open(VIDEO_CACHE_NAME),
+      window.caches.open(IMAGE_CACHE_NAME),
+    ]);
+    const [vKeys, iKeys] = await Promise.all([videoCache.keys(), imageCache.keys()]);
     let totalBytes = 0;
-    for (const req of keys) {
-      const resp = await cache.match(req);
+    for (const req of vKeys) {
+      const resp = await videoCache.match(req);
       if (resp) {
         const len = Number(resp.headers.get('Content-Length') || 0);
-        if (len > 0) {
-          totalBytes += len;
-        } else {
-          const buf = await resp.clone().arrayBuffer();
-          totalBytes += buf.byteLength;
-        }
+        totalBytes += len > 0 ? len : (await resp.clone().arrayBuffer()).byteLength;
+      }
+    }
+    for (const req of iKeys) {
+      const resp = await imageCache.match(req);
+      if (resp) {
+        const len = Number(resp.headers.get('Content-Length') || 0);
+        totalBytes += len > 0 ? len : 24 * 1024;
       }
     }
     return {
-      cachedEntries: keys.length,
+      cachedEntries: vKeys.length,
+      imageEntries: iKeys.length,
       cacheSizeBytes: totalBytes,
+      bytesDownloadedSession: stats.bytesDownloaded,
       bytesSavedEstimate: stats.bytesSaved,
       cacheHits: stats.cacheHits,
     };
   } catch {
     return {
       cachedEntries: 0,
+      imageEntries: 0,
       cacheSizeBytes: 0,
+      bytesDownloadedSession: stats.bytesDownloaded,
       bytesSavedEstimate: stats.bytesSaved,
       cacheHits: stats.cacheHits,
     };
@@ -327,10 +452,13 @@ export async function clearSmartVideoCache(): Promise<void> {
   }
   objectUrlRegistry.clear();
   prefetchedUrls.clear();
-  writeStatsStore({ bytesSaved: 0, cacheHits: 0 });
+  writeStatsStore({ bytesSaved: 0, bytesDownloaded: 0, cacheHits: 0 });
   if (typeof window !== 'undefined' && 'caches' in window) {
     try {
-      await window.caches.delete(VIDEO_CACHE_NAME);
+      await Promise.all([
+        window.caches.delete(VIDEO_CACHE_NAME),
+        window.caches.delete(IMAGE_CACHE_NAME),
+      ]);
     } catch {
       // Ignore
     }

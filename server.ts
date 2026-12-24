@@ -652,10 +652,19 @@ function isSameOriginOrCustomHeader(req: express.Request): boolean {
   return false;
 }
 
+function isHttpsRequest(req: express.Request): boolean {
+  const fwdProto = (req.header('x-forwarded-proto') || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return req.secure || req.protocol === 'https' || fwdProto === 'https';
+}
+
 function getAuthUser(req: express.Request): AuthSessionUser | null {
-  const authHeader = req.header('authorization') || '';
-  if (authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice(7).trim();
+  const authHeader = (req.header('authorization') || '').trim();
+  const bearerMatch = /^bearer\s+(.+)$/i.exec(authHeader);
+  if (bearerMatch?.[1]) {
+    const token = bearerMatch[1].trim();
     const user = verifySessionToken(token);
     if (user) return user;
   }
@@ -671,10 +680,7 @@ function getAuthUser(req: express.Request): AuthSessionUser | null {
 }
 
 function setSessionCookie(req: express.Request, res: express.Response, token: string): void {
-  const isHttps =
-    req.secure ||
-    req.protocol === 'https' ||
-    req.header('x-forwarded-proto') === 'https';
+  const isHttps = isHttpsRequest(req);
   const maxAge = SESSION_TTL_SEC;
   const parts = [
     `nexora_session=${encodeURIComponent(token)}`,
@@ -691,10 +697,7 @@ function setSessionCookie(req: express.Request, res: express.Response, token: st
 }
 
 function clearSessionCookie(req: express.Request, res: express.Response): void {
-  const isHttps =
-    req.secure ||
-    req.protocol === 'https' ||
-    req.header('x-forwarded-proto') === 'https';
+  const isHttps = isHttpsRequest(req);
   const parts = [
     'nexora_session=',
     'Path=/',
@@ -1182,15 +1185,83 @@ function getBucketDir(bucket?: string): string {
   return UPLOADS_DIR;
 }
 
+type MediaQualityTier = '144p' | '240p' | '360p' | '480p' | '720p' | '1080p';
+
+const QUALITY_TIERS: readonly MediaQualityTier[] = ['144p', '240p', '360p', '480p', '720p', '1080p'];
+
+const VIDEO_TIER_PROFILES: Record<
+  MediaQualityTier,
+  { maxDim: number; fps: number; crf: string; maxrate: string; bufsize: string; audioBitrate: string; audioChannels: string; burstBytes: number; profile: string }
+> = {
+  '144p': { maxDim: 144, fps: 20, crf: '34', maxrate: '90k', bufsize: '180k', audioBitrate: '24k', audioChannels: '1', burstBytes: 64 * 1024, profile: 'baseline' },
+  '240p': { maxDim: 240, fps: 24, crf: '32', maxrate: '160k', bufsize: '320k', audioBitrate: '32k', audioChannels: '1', burstBytes: 96 * 1024, profile: 'baseline' },
+  '360p': { maxDim: 360, fps: 24, crf: '30', maxrate: '280k', bufsize: '560k', audioBitrate: '48k', audioChannels: '1', burstBytes: 160 * 1024, profile: 'baseline' },
+  '480p': { maxDim: 480, fps: 24, crf: '27', maxrate: '520k', bufsize: '1040k', audioBitrate: '64k', audioChannels: '2', burstBytes: 320 * 1024, profile: 'main' },
+  '720p': { maxDim: 720, fps: 30, crf: '24', maxrate: '1100k', bufsize: '2200k', audioBitrate: '96k', audioChannels: '2', burstBytes: 640 * 1024, profile: 'main' },
+  '1080p': { maxDim: 1080, fps: 30, crf: '23', maxrate: '2200k', bufsize: '4400k', audioBitrate: '128k', audioChannels: '2', burstBytes: 1280 * 1024, profile: 'high' },
+};
+
+const IMAGE_TIER_PROFILES: Record<MediaQualityTier, { maxDim: number; webpQ: string; jpegQ: string }> = {
+  '144p': { maxDim: 160, webpQ: '55', jpegQ: '10' },
+  '240p': { maxDim: 240, webpQ: '60', jpegQ: '9' },
+  '360p': { maxDim: 360, webpQ: '66', jpegQ: '8' },
+  '480p': { maxDim: 480, webpQ: '70', jpegQ: '7' },
+  '720p': { maxDim: 720, webpQ: '76', jpegQ: '6' },
+  '1080p': { maxDim: 1080, webpQ: '80', jpegQ: '5' },
+};
+
+function normalizeMediaQualityTier(raw: string, saveDataHeader: boolean): MediaQualityTier {
+  const clean = raw.trim().toLowerCase();
+  if (clean === '144p' || clean === '240p' || clean === '360p' || clean === '480p' || clean === '720p' || clean === '1080p') {
+    if (saveDataHeader && (clean === '1080p' || clean === '720p')) return '360p';
+    return clean;
+  }
+  if (clean === 'low') return '240p';
+  if (clean === 'medium') return saveDataHeader ? '240p' : '480p';
+  if (clean === 'high') return saveDataHeader ? '360p' : '720p';
+  return saveDataHeader ? '240p' : '720p';
+}
+
+function getSafeCdnBaseUrl(): string {
+  const raw = (process.env.MEDIA_CDN_BASE_URL || '').trim();
+  if (!raw) return '';
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    return raw.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
 function getMediaVariantPaths(filename: string, bucket?: string) {
   const dir = getBucketDir(bucket);
   const dotIdx = filename.lastIndexOf('.');
   const base = dotIdx > 0 ? filename.slice(0, dotIdx) : filename;
+  const videoTiers: Record<MediaQualityTier, string> = {
+    '144p': path.resolve(dir, `${base}_144p.mp4`),
+    '240p': path.resolve(dir, `${base}_240p.mp4`),
+    '360p': path.resolve(dir, `${base}_360p.mp4`),
+    '480p': path.resolve(dir, `${base}_480p.mp4`),
+    '720p': path.resolve(dir, `${base}_720p.mp4`),
+    '1080p': path.resolve(dir, `${base}_1080p.mp4`),
+  };
+  const imageWebpTiers: Record<MediaQualityTier, string> = {
+    '144p': path.resolve(dir, `${base}_144p.webp`),
+    '240p': path.resolve(dir, `${base}_240p.webp`),
+    '360p': path.resolve(dir, `${base}_360p.webp`),
+    '480p': path.resolve(dir, `${base}_480p.webp`),
+    '720p': path.resolve(dir, `${base}_720p.webp`),
+    '1080p': path.resolve(dir, `${base}_1080p.webp`),
+  };
   return {
     base,
+    videoTiers,
+    imageWebpTiers,
     lowVideo: path.resolve(dir, `${base}_low.mp4`),
     medVideo: path.resolve(dir, `${base}_med.mp4`),
     poster: path.resolve(dir, `${base}_poster.jpg`),
+    posterWebp: path.resolve(dir, `${base}_poster.webp`),
     lowImage: path.resolve(dir, `${base}_low.jpg`),
     medImage: path.resolve(dir, `${base}_med.jpg`),
   };
@@ -1288,14 +1359,50 @@ function saveNotificationsToDisk(next: AppNotification[]): void {
   }
 }
 
-async function transcodeVideoVariants(originalPath: string, filename: string, bucket?: string): Promise<void> {
+async function encodeVideoTier(originalPath: string, outPath: string, tier: MediaQualityTier): Promise<boolean> {
+  if (fs.existsSync(outPath)) return true;
+  const spec = VIDEO_TIER_PROFILES[tier];
+  const tmpPath = `${outPath}.tmp.mp4`;
+  // Scale keeping vertical/horizontal orientation intact (min dimension limited, never upscaling)
+  const scaleExpr = `scale='if(gte(iw,ih),-2,min(${spec.maxDim},iw))':'if(gte(iw,ih),min(${spec.maxDim},ih),-2)'`;
+  const args = [
+    '-y', '-i', originalPath,
+    '-map', '0:v:0', '-map', '0:a:0?',
+    '-vf', scaleExpr,
+    '-c:v', 'libx264', '-preset', 'veryfast',
+    '-profile:v', spec.profile,
+    ...(spec.profile === 'baseline' ? ['-level', '3.0'] : []),
+    '-crf', spec.crf, '-maxrate', spec.maxrate, '-bufsize', spec.bufsize,
+    '-r', String(spec.fps),
+    '-g', String(spec.fps * 2), '-keyint_min', String(spec.fps), '-sc_threshold', '0',
+    '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
+    '-c:a', 'aac', '-b:a', spec.audioBitrate, '-ac', spec.audioChannels,
+    tmpPath,
+  ];
+  const ok = await runFfmpeg(args, 150_000);
+  if (ok && fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 0) {
+    fs.renameSync(tmpPath, outPath);
+    return true;
+  }
+  if (fs.existsSync(tmpPath)) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+  }
+  return false;
+}
+
+async function transcodeVideoVariants(
+  originalPath: string,
+  filename: string,
+  bucket?: string,
+  priorityTier?: MediaQualityTier
+): Promise<void> {
   const variants = getMediaVariantPaths(filename, bucket);
-  const lockKey = `video:${bucket || 'root'}:${variants.base}`;
+  const lockKey = `video:${bucket || 'root'}:${variants.base}:${priorityTier || 'all'}`;
   if (transcodingInFlight.has(lockKey) || !fs.existsSync(originalPath)) return;
   transcodingInFlight.add(lockKey);
   try {
     await compressLargeVideoIfNeeded(originalPath, filename, bucket);
-    // 1. Lightweight faststart poster thumbnail (instant visual on slow Côte d'Ivoire networks)
+    // 1. Lightweight faststart poster thumbnails (JPEG + ultra-compact WebP)
     if (!fs.existsSync(variants.poster)) {
       const tmpPoster = `${variants.poster}.tmp.jpg`;
       const ok = await runFfmpeg([
@@ -1303,63 +1410,83 @@ async function transcodeVideoVariants(originalPath: string, filename: string, bu
         '-vframes', '1', '-vf', "scale='min(480,iw)':-2", '-q:v', '6',
         tmpPoster,
       ]);
-      if (ok && fs.existsSync(tmpPoster)) {
-        fs.renameSync(tmpPoster, variants.poster);
-      } else if (fs.existsSync(tmpPoster)) {
-        fs.unlinkSync(tmpPoster);
-      }
+      if (ok && fs.existsSync(tmpPoster)) fs.renameSync(tmpPoster, variants.poster);
+      else if (fs.existsSync(tmpPoster)) fs.unlinkSync(tmpPoster);
+    }
+    if (!fs.existsSync(variants.posterWebp)) {
+      const tmpPosterWebp = `${variants.posterWebp}.tmp.webp`;
+      const ok = await runFfmpeg([
+        '-y', '-ss', '0.1', '-i', originalPath,
+        '-vframes', '1', '-vf', "scale='min(480,iw)':-2", '-c:v', 'libwebp', '-q:v', '62',
+        tmpPosterWebp,
+      ]);
+      if (ok && fs.existsSync(tmpPosterWebp)) fs.renameSync(tmpPosterWebp, variants.posterWebp);
+      else if (fs.existsSync(tmpPosterWebp)) fs.unlinkSync(tmpPosterWebp);
     }
 
-    // 2. Low bandwidth 360p faststart MP4 (~280 kbps, -85% mobile data usage)
-    if (!fs.existsSync(variants.lowVideo)) {
-      const tmpLow = `${variants.lowVideo}.tmp.mp4`;
-      const ok = await runFfmpeg([
-        '-y', '-i', originalPath,
-        '-map', '0:v:0', '-map', '0:a:0?',
-        '-vf', "scale='min(360,iw)':-2",
-        '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'baseline', '-level', '3.0',
-        '-crf', '31', '-maxrate', '280k', '-bufsize', '560k', '-r', '24',
-        '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
-        '-c:a', 'aac', '-b:a', '48k', '-ac', '1',
-        tmpLow,
-      ]);
-      if (ok && fs.existsSync(tmpLow)) {
-        fs.renameSync(tmpLow, variants.lowVideo);
-      } else if (fs.existsSync(tmpLow)) {
-        fs.unlinkSync(tmpLow);
-      }
+    // If a viewer specifically requested one missing tier, encode ONLY that tier first for instant adaptation
+    if (priorityTier) {
+      await encodeVideoTier(originalPath, variants.videoTiers[priorityTier], priorityTier);
+      return;
     }
 
-    // 3. Balanced 480p faststart MP4 (~600 kbps)
-    if (!fs.existsSync(variants.medVideo)) {
-      const tmpMed = `${variants.medVideo}.tmp.mp4`;
-      const ok = await runFfmpeg([
-        '-y', '-i', originalPath,
-        '-map', '0:v:0', '-map', '0:a:0?',
-        '-vf', "scale='min(480,iw)':-2",
-        '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'main',
-        '-crf', '27', '-maxrate', '600k', '-bufsize', '1200k',
-        '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
-        '-c:a', 'aac', '-b:a', '64k',
-        tmpMed,
-      ]);
-      if (ok && fs.existsSync(tmpMed)) {
-        fs.renameSync(tmpMed, variants.medVideo);
-      } else if (fs.existsSync(tmpMed)) {
-        fs.unlinkSync(tmpMed);
-      }
+    // Probe dimensions to avoid wasteful upscaling
+    const meta = await probeVideoMeta(originalPath);
+    const shortSide = meta && meta.width > 0 && meta.height > 0 ? Math.min(meta.width, meta.height) : 720;
+
+    // Encode from smallest mobile-saving tiers upward so 2G/3G users benefit immediately
+    const order: MediaQualityTier[] = ['240p', '360p', '144p', '480p', '720p', '1080p'];
+    for (const tier of order) {
+      const targetDim = VIDEO_TIER_PROFILES[tier].maxDim;
+      if (tier === '1080p' && shortSide < 900) continue;
+      if (tier === '720p' && shortSide < 600) continue;
+      if (targetDim > shortSide && tier !== '240p' && tier !== '360p') continue;
+      await encodeVideoTier(originalPath, variants.videoTiers[tier], tier);
     }
   } finally {
     transcodingInFlight.delete(lockKey);
   }
 }
 
-async function transcodeImageVariants(originalPath: string, filename: string, bucket?: string): Promise<void> {
+async function encodeImageWebpTier(originalPath: string, outPath: string, tier: MediaQualityTier): Promise<boolean> {
+  if (fs.existsSync(outPath)) return true;
+  const spec = IMAGE_TIER_PROFILES[tier];
+  const tmpPath = `${outPath}.tmp.webp`;
+  const ok = await runFfmpeg([
+    '-y', '-i', originalPath,
+    '-vf', `scale='min(${spec.maxDim},iw)':-2`,
+    '-c:v', 'libwebp', '-q:v', spec.webpQ, '-compression_level', '5',
+    tmpPath,
+  ], 30_000);
+  if (ok && fs.existsSync(tmpPath) && fs.statSync(tmpPath).size > 0) {
+    fs.renameSync(tmpPath, outPath);
+    return true;
+  }
+  if (fs.existsSync(tmpPath)) {
+    try { fs.unlinkSync(tmpPath); } catch {}
+  }
+  return false;
+}
+
+async function transcodeImageVariants(
+  originalPath: string,
+  filename: string,
+  bucket?: string,
+  priorityTier?: MediaQualityTier
+): Promise<void> {
   const variants = getMediaVariantPaths(filename, bucket);
-  const lockKey = `image:${bucket || 'root'}:${variants.base}`;
+  const lockKey = `image:${bucket || 'root'}:${variants.base}:${priorityTier || 'all'}`;
   if (transcodingInFlight.has(lockKey) || !fs.existsSync(originalPath)) return;
   transcodingInFlight.add(lockKey);
   try {
+    if (priorityTier) {
+      await encodeImageWebpTier(originalPath, variants.imageWebpTiers[priorityTier], priorityTier);
+      return;
+    }
+    const order: MediaQualityTier[] = ['240p', '360p', '480p', '720p', '1080p', '144p'];
+    for (const tier of order) {
+      await encodeImageWebpTier(originalPath, variants.imageWebpTiers[tier], tier);
+    }
     if (!fs.existsSync(variants.lowImage)) {
       const tmpLow = `${variants.lowImage}.tmp.jpg`;
       const ok = await runFfmpeg([
@@ -1663,8 +1790,11 @@ function removeUploadedMediaFile(url?: string): void {
     variants.lowVideo,
     variants.medVideo,
     variants.poster,
+    variants.posterWebp,
     variants.lowImage,
     variants.medImage,
+    ...Object.values(variants.videoTiers),
+    ...Object.values(variants.imageWebpTiers),
   ];
   for (const file of candidates) {
     try {
@@ -2090,13 +2220,9 @@ async function createServer() {
     const isVideo = ext === 'mp4' || ext === 'webm' || ext === 'mov';
     const isStaticImg = ext === 'jpg' || ext === 'png' || ext === 'webp';
     const saveDataHeader = (req.header('save-data') || '').toLowerCase() === 'on';
+    const acceptsWebp = (req.header('accept') || '').toLowerCase().includes('image/webp');
     const rawQuality = typeof req.query.quality === 'string' ? req.query.quality : '';
-    const requestedQuality: 'low' | 'medium' | 'high' =
-      rawQuality === 'low' || (rawQuality !== 'high' && saveDataHeader)
-        ? 'low'
-        : rawQuality === 'medium'
-          ? 'medium'
-          : 'high';
+    const requestedTier = normalizeMediaQualityTier(rawQuality, saveDataHeader);
 
     const variants = getMediaVariantPaths(filename, bucket);
     let servePath = originalPath;
@@ -2104,7 +2230,11 @@ async function createServer() {
     let variantTag = 'orig';
 
     if (req.query.poster === '1' && isVideo) {
-      if (fs.existsSync(variants.poster)) {
+      if (acceptsWebp && fs.existsSync(variants.posterWebp)) {
+        servePath = variants.posterWebp;
+        serveExt = 'webp';
+        variantTag = 'poster-webp';
+      } else if (fs.existsSync(variants.poster)) {
         servePath = variants.poster;
         serveExt = 'jpg';
         variantTag = 'poster';
@@ -2113,28 +2243,74 @@ async function createServer() {
         return res.status(404).end();
       }
     } else if (isVideo && req.query.download !== '1') {
-      if (requestedQuality === 'low' && fs.existsSync(variants.lowVideo)) {
-        servePath = variants.lowVideo;
+      const exactPath = variants.videoTiers[requestedTier];
+      if (fs.existsSync(exactPath)) {
+        servePath = exactPath;
         serveExt = 'mp4';
-        variantTag = 'low';
-      } else if (requestedQuality === 'medium' && fs.existsSync(variants.medVideo)) {
-        servePath = variants.medVideo;
-        serveExt = 'mp4';
-        variantTag = 'med';
-      } else if (requestedQuality !== 'high') {
-        void transcodeVideoVariants(originalPath, filename, bucket);
+        variantTag = requestedTier;
+      } else {
+        // Trigger fast priority encode of the requested tier while serving the best closest lighter variant
+        void transcodeVideoVariants(originalPath, filename, bucket, requestedTier);
+        const tierIdx = QUALITY_TIERS.indexOf(requestedTier);
+        const fallbackCandidates: Array<{ path: string; tag: string }> = [];
+        // Prefer lower tiers first so slow connections never fall back to a huge original
+        for (let i = tierIdx - 1; i >= 0; i--) {
+          const t = QUALITY_TIERS[i];
+          fallbackCandidates.push({ path: variants.videoTiers[t], tag: t });
+        }
+        // Backwards compatibility with legacy _low/_med files
+        if (tierIdx <= 2) fallbackCandidates.push({ path: variants.lowVideo, tag: '360p' });
+        if (tierIdx <= 3) fallbackCandidates.push({ path: variants.medVideo, tag: '480p' });
+        // Otherwise accept closest higher transcoded tier before resorting to raw original
+        for (let i = tierIdx + 1; i < QUALITY_TIERS.length; i++) {
+          const t = QUALITY_TIERS[i];
+          fallbackCandidates.push({ path: variants.videoTiers[t], tag: t });
+        }
+        const hit = fallbackCandidates.find((c) => fs.existsSync(c.path));
+        if (hit) {
+          servePath = hit.path;
+          serveExt = 'mp4';
+          variantTag = hit.tag;
+        }
       }
     } else if (isStaticImg && req.query.download !== '1') {
-      if (requestedQuality === 'low' && fs.existsSync(variants.lowImage)) {
-        servePath = variants.lowImage;
-        serveExt = 'jpg';
-        variantTag = 'low';
-      } else if (requestedQuality === 'medium' && fs.existsSync(variants.medImage)) {
-        servePath = variants.medImage;
-        serveExt = 'jpg';
-        variantTag = 'med';
-      } else if (requestedQuality !== 'high') {
-        void transcodeImageVariants(originalPath, filename, bucket);
+      const tierIdx = QUALITY_TIERS.indexOf(requestedTier);
+      const exactWebp = variants.imageWebpTiers[requestedTier];
+      if (acceptsWebp && fs.existsSync(exactWebp)) {
+        servePath = exactWebp;
+        serveExt = 'webp';
+        variantTag = `${requestedTier}-webp`;
+      } else if (acceptsWebp) {
+        void transcodeImageVariants(originalPath, filename, bucket, requestedTier);
+        const webpFallback = QUALITY_TIERS.slice(0, tierIdx + 2)
+          .reverse()
+          .map((t) => ({ path: variants.imageWebpTiers[t], tag: `${t}-webp` }))
+          .find((c) => fs.existsSync(c.path));
+        if (webpFallback) {
+          servePath = webpFallback.path;
+          serveExt = 'webp';
+          variantTag = webpFallback.tag;
+        } else if (tierIdx <= 2 && fs.existsSync(variants.lowImage)) {
+          servePath = variants.lowImage;
+          serveExt = 'jpg';
+          variantTag = '480p';
+        } else if (tierIdx <= 4 && fs.existsSync(variants.medImage)) {
+          servePath = variants.medImage;
+          serveExt = 'jpg';
+          variantTag = '720p';
+        }
+      } else {
+        if (tierIdx <= 2 && fs.existsSync(variants.lowImage)) {
+          servePath = variants.lowImage;
+          serveExt = 'jpg';
+          variantTag = '480p';
+        } else if (tierIdx <= 4 && fs.existsSync(variants.medImage)) {
+          servePath = variants.medImage;
+          serveExt = 'jpg';
+          variantTag = '720p';
+        } else {
+          void transcodeImageVariants(originalPath, filename, bucket, requestedTier);
+        }
       }
     }
 
@@ -2156,12 +2332,17 @@ async function createServer() {
     }
     const total = stat.size;
     const etag = `W/"${total}-${Math.floor(stat.mtimeMs)}-${variantTag}"`;
+    const cdnBase = getSafeCdnBaseUrl();
 
     res.setHeader('Accept-Ranges', 'bytes');
     res.setHeader('Content-Type', contentType);
     res.setHeader('ETag', etag);
-    res.setHeader('Vary', 'Save-Data, Range');
+    res.setHeader('Vary', 'Save-Data, Range, Accept');
     res.setHeader('X-Nexora-Quality', variantTag);
+    res.setHeader('X-Nexora-Bytes-Total', String(total));
+    if (cdnBase) {
+      res.setHeader('X-Nexora-CDN-Ready', '1');
+    }
     res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
     if (req.query.download === '1') {
       res.setHeader(
@@ -2175,12 +2356,7 @@ async function createServer() {
       return res.status(304).end();
     }
 
-    const maxBurstBytes =
-      requestedQuality === 'low'
-        ? 192 * 1024
-        : requestedQuality === 'medium'
-          ? 448 * 1024
-          : 1024 * 1024;
+    const maxBurstBytes = VIDEO_TIER_PROFILES[requestedTier].burstBytes;
 
     if (rangeHeader) {
       const match = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
@@ -2234,13 +2410,72 @@ async function createServer() {
 
   app.use(express.json({ limit: '15mb' }));
 
-  // Health check
+  // Health check (+ CDN & adaptive video capability metadata)
   app.get('/api/health', (_req, res) => {
+    const cdnBaseUrl = getSafeCdnBaseUrl();
     res.json({
       ok: true,
       app: 'NEXORA',
       gateways: getConfiguredProviders(),
       liveRoomsCount: liveRooms.size,
+      cdnEnabled: Boolean(cdnBaseUrl),
+      cdnBaseUrl: cdnBaseUrl || undefined,
+      supportedQualities: QUALITY_TIERS,
+      webpEnabled: true,
+    });
+  });
+
+  // Aggregate media optimization stats (zero private paths or user secrets exposed)
+  app.get('/api/media/stats', (_req, res) => {
+    let originalBytes = 0;
+    let optimizedBytes = 0;
+    let originalCount = 0;
+    let variantCount = 0;
+    const tierBytes: Record<string, number> = {};
+    const buckets = [VIDEOS_BUCKET_DIR, THUMBNAILS_BUCKET_DIR, AVATARS_BUCKET_DIR, UPLOADS_DIR];
+    const seenFiles = new Set<string>();
+    for (const dir of buckets) {
+      if (!fs.existsSync(dir)) continue;
+      let entries: string[] = [];
+      try {
+        entries = fs.readdirSync(dir);
+      } catch {
+        continue;
+      }
+      for (const name of entries) {
+        const full = path.join(dir, name);
+        if (seenFiles.has(full)) continue;
+        seenFiles.add(full);
+        let st: fs.Stats;
+        try {
+          st = fs.statSync(full);
+          if (!st.isFile()) continue;
+        } catch {
+          continue;
+        }
+        const m = /_(144p|240p|360p|480p|720p|1080p|low|med|poster)\.(mp4|webp|jpg)$/.exec(name);
+        if (m) {
+          variantCount += 1;
+          optimizedBytes += st.size;
+          const key = `${m[1]}.${m[2]}`;
+          tierBytes[key] = (tierBytes[key] || 0) + st.size;
+        } else if (/\.(mp4|webm|mov|jpg|png|webp|gif)$/.test(name)) {
+          originalCount += 1;
+          originalBytes += st.size;
+        }
+      }
+    }
+    res.setHeader('Cache-Control', 'public, max-age=30');
+    return res.json({
+      ok: true,
+      originalCount,
+      variantCount,
+      originalBytes,
+      optimizedBytes,
+      tierBytes,
+      transcodingActive: transcodingInFlight.size,
+      cdnEnabled: Boolean(getSafeCdnBaseUrl()),
+      supportedQualities: QUALITY_TIERS,
     });
   });
 
@@ -2271,7 +2506,7 @@ async function createServer() {
     }
   });
 
-  // Auth status & session restoration (silently renews persistent session cookie)
+  // Auth status & session restoration (silently renews persistent session cookie & token)
   app.get('/api/auth/status', (req, res) => {
     syncUsersFromDisk();
     const rawUser = getAuthUser(req);
@@ -2285,6 +2520,7 @@ async function createServer() {
       Boolean(process.env.OWNER_PASSCODE?.trim());
     res.json({
       ownerClaimed,
+      authenticated: Boolean(sessionUser),
       sessionUser,
       token: freshToken,
     });
@@ -2490,7 +2726,7 @@ async function createServer() {
     };
     saveUsersToDisk(cachedUsers);
 
-    const sessionUser: AuthSessionUser = {
+    const sessionUser = enrichSessionUser({
       role: 'creator',
       displayName,
       handle,
@@ -2501,7 +2737,7 @@ async function createServer() {
       isProfessional: false,
       proCategory: 'Créateur vidéo',
       isVerified: false,
-    };
+    });
     const token = signSessionToken(sessionUser);
     setSessionCookie(req, res, token);
     return res.json({ ok: true, user: sessionUser, token });
@@ -3155,7 +3391,7 @@ async function createServer() {
   });
 
   app.post('/api/auth/logout', (req, res) => {
-    if (!isSameOriginOrCustomHeader(req)) {
+    if (!isSameOriginOrCustomHeader(req) && !getAuthUser(req)) {
       return res.status(403).json({ error: 'Origine non autorisée.' });
     }
     clearSessionCookie(req, res);
@@ -3406,7 +3642,25 @@ async function createServer() {
     if (sortMode !== 'latest') {
       visible.sort((a, b) => computeFeedEngagementScore(b, nowMs) - computeFeedEngagementScore(a, nowMs));
     }
-    return res.json(visible.map((v) => projectVideoForActor(v, actorKey)));
+    const rawLimit = Number(req.query.limit);
+    const rawOffset = Number(req.query.offset);
+    const hasPaging = Number.isFinite(rawLimit) && rawLimit > 0;
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.floor(rawOffset) : 0;
+    const limit = hasPaging ? Math.min(100, Math.max(1, Math.floor(rawLimit))) : visible.length;
+    const sliced = hasPaging ? visible.slice(offset, offset + limit) : visible;
+    const payload = sliced.map((v) => projectVideoForActor(v, actorKey));
+    const feedHash = crypto
+      .createHash('sha1')
+      .update(`${actorKey}:${sortMode}:${offset}:${limit}:${payload.map((v) => `${v.id}:${v.likesCount}:${v.commentsCount}:${v.viewsCount}:${v.bookmarksCount}:${v.isLiked}:${v.isBookmarked}:${v.isFollowed}`).join('|')}`)
+      .digest('hex')
+      .slice(0, 16);
+    const etag = `W/"feed-${feedHash}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'private, max-age=0, must-revalidate');
+    if (req.header('if-none-match') === etag) {
+      return res.status(304).end();
+    }
+    return res.json(payload);
   });
 
   app.post('/api/feed', async (req, res) => {
@@ -4182,11 +4436,22 @@ async function createServer() {
   });
 
   // 24h Stories endpoints
-  app.get('/api/stories', (_req, res) => {
+  app.get('/api/stories', (req, res) => {
     const now = Date.now();
     const active = cachedStories.filter((s) => s.expiresAt > now);
     if (active.length !== cachedStories.length) {
       saveStoriesToDisk(active);
+    }
+    const storiesHash = crypto
+      .createHash('sha1')
+      .update(active.map((s) => `${s.id}:${s.createdAt}`).join('|'))
+      .digest('hex')
+      .slice(0, 12);
+    const etag = `W/"stories-${storiesHash}"`;
+    res.setHeader('ETag', etag);
+    res.setHeader('Cache-Control', 'public, max-age=15, must-revalidate');
+    if (req.header('if-none-match') === etag) {
+      return res.status(304).end();
     }
     return res.json(active);
   });
@@ -5572,6 +5837,24 @@ async function createServer() {
         return;
       }
 
+      if (type === 'live:quality' && typeof msg.roomId === 'string' && typeof msg.quality === 'string') {
+        const room = liveRooms.get(msg.roomId);
+        if (!room || !room.hostWs || room.hostWs.readyState !== WebSocket.OPEN) return;
+        const cleanQuality = msg.quality.trim().toLowerCase();
+        if (!['144p', '240p', '360p', '480p', '720p', '1080p'].includes(cleanQuality)) return;
+        if (room.viewers.has(clientId)) {
+          room.hostWs.send(
+            JSON.stringify({
+              type: 'live:quality',
+              roomId: room.roomId,
+              fromId: clientId,
+              quality: cleanQuality,
+            })
+          );
+        }
+        return;
+      }
+
       if (type === 'live:chat' && typeof msg.roomId === 'string' && typeof msg.text === 'string') {
         if (!client.user) return;
         const room = liveRooms.get(msg.roomId);
@@ -6156,6 +6439,54 @@ async function createServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
+    // Lightweight gzip compression for production JS/CSS/SVG/HTML bundles (saves ~70% first-load data)
+    app.use((req, res, next) => {
+      if (req.method !== 'GET' || req.path.startsWith('/api/')) return next();
+      const acceptEnc = (req.header('accept-encoding') || '').toLowerCase();
+      if (!acceptEnc.includes('gzip')) return next();
+      if (!/\.(js|css|html|svg|json|webmanifest)$/.test(req.path) && req.path !== '/') {
+        return next();
+      }
+      const targetRel = req.path === '/' ? 'index.html' : req.path.replace(/^\/+/, '');
+      const filePath = path.resolve(distPath, targetRel);
+      if (!filePath.startsWith(distPath + path.sep) || !fs.existsSync(filePath)) {
+        return next();
+      }
+      try {
+        const st = fs.statSync(filePath);
+        if (!st.isFile() || st.size < 1024 || st.size > 5 * 1024 * 1024) return next();
+        const raw = fs.readFileSync(filePath);
+        zlib.gzip(raw, { level: 6 }, (err, compressed) => {
+          if (err || res.headersSent) return next();
+          const mimeByExt: Record<string, string> = {
+            '.js': 'application/javascript; charset=utf-8',
+            '.css': 'text/css; charset=utf-8',
+            '.html': 'text/html; charset=utf-8',
+            '.svg': 'image/svg+xml',
+            '.json': 'application/json; charset=utf-8',
+            '.webmanifest': 'application/manifest+json; charset=utf-8',
+          };
+          const ext = path.extname(filePath).toLowerCase();
+          if (filePath.endsWith('sw.js') || filePath.endsWith('registerSW.js') || filePath.endsWith('index.html') || filePath.endsWith('manifest.webmanifest')) {
+            res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+            if (filePath.endsWith('sw.js') || filePath.endsWith('registerSW.js')) {
+              res.setHeader('Service-Worker-Allowed', '/');
+            }
+          } else if (/\/assets\/[^/]+-[A-Za-z0-9_-]{6,}\.(js|css)$/.test(req.path)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            res.setHeader('Cache-Control', 'public, max-age=604800');
+          }
+          res.setHeader('Content-Type', mimeByExt[ext] || 'application/octet-stream');
+          res.setHeader('Content-Encoding', 'gzip');
+          res.setHeader('Vary', 'Accept-Encoding');
+          res.setHeader('Content-Length', String(compressed.length));
+          return res.end(compressed);
+        });
+      } catch {
+        return next();
+      }
+    });
     app.use(
       express.static(distPath, {
         setHeaders(res, filePath) {
@@ -6170,6 +6501,10 @@ async function createServer() {
             if (filePath.endsWith('manifest.webmanifest')) {
               res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
             }
+          } else if (/[/\\]assets[/\\]images[/\\]/.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
+          } else if (/-[A-Za-z0-9_-]{6,}\.(js|css|woff2?)$/.test(filePath)) {
+            res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
           }
         },
       })

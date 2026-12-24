@@ -6,6 +6,7 @@ import type {
   LiveMode,
   LivePollState,
   LiveRoomSummary,
+  ResolvedVideoQuality,
 } from '../types/nexora';
 import type { LiveGiftDef } from '../data/liveGifts';
 import { getAuthToken } from '../utils/apiClient';
@@ -59,8 +60,10 @@ export type LiveSignalMessage = {
     | 'live:goal'
     | 'live:poll'
     | 'live:game'
-    | 'live:game-result';
+    | 'live:game-result'
+    | 'live:quality';
   roomId: string;
+  quality?: ResolvedVideoQuality;
   fromId?: string;
   targetId?: string;
   sdp?: RTCSessionDescriptionInit;

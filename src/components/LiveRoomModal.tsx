@@ -27,6 +27,7 @@ import type {
   LiveMode,
   LivePollState,
   LiveRoomSummary,
+  ResolvedVideoQuality,
 } from '../types/nexora';
 import { VerifiedBadge } from './NexoraLogo';
 import type {
@@ -76,6 +77,8 @@ interface LiveRoomModalProps {
   initialGoalUsd?: number;
   initialGoalLabel?: string;
   initialQuality?: '720p' | '1080p';
+  networkQuality?: ResolvedVideoQuality;
+  dataSaver?: boolean;
   currentUserHandle: string;
   currentUserName: string;
   currentUserAvatar?: string;
@@ -127,6 +130,48 @@ function formatDuration(sec: number): string {
   return `${String(mins).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
+const LIVE_BITRATE_MAP: Record<
+  ResolvedVideoQuality,
+  {
+    width: number;
+    height: number;
+    maxBitrate: number;
+    maxFramerate: number;
+    scaleDown: number;
+    frameWidth: number;
+    frameQ: number;
+    frameIntervalMs: number;
+  }
+> = {
+  '144p': { width: 144, height: 256, maxBitrate: 120_000, maxFramerate: 15, scaleDown: 4, frameWidth: 160, frameQ: 0.32, frameIntervalMs: 8000 },
+  '240p': { width: 240, height: 426, maxBitrate: 220_000, maxFramerate: 20, scaleDown: 3, frameWidth: 200, frameQ: 0.36, frameIntervalMs: 6000 },
+  '360p': { width: 360, height: 640, maxBitrate: 420_000, maxFramerate: 24, scaleDown: 2, frameWidth: 240, frameQ: 0.4, frameIntervalMs: 5000 },
+  '480p': { width: 480, height: 854, maxBitrate: 750_000, maxFramerate: 24, scaleDown: 1.5, frameWidth: 280, frameQ: 0.44, frameIntervalMs: 4200 },
+  '720p': { width: 720, height: 1280, maxBitrate: 1_500_000, maxFramerate: 30, scaleDown: 1, frameWidth: 320, frameQ: 0.48, frameIntervalMs: 3500 },
+  '1080p': { width: 1080, height: 1920, maxBitrate: 2_800_000, maxFramerate: 30, scaleDown: 1, frameWidth: 320, frameQ: 0.5, frameIntervalMs: 3500 },
+};
+
+const LIVE_CYCLE_ORDER: ResolvedVideoQuality[] = ['144p', '240p', '360p', '480p', '720p'];
+
+function applyPeerVideoBitrate(pc: RTCPeerConnection, quality: ResolvedVideoQuality): void {
+  const spec = LIVE_BITRATE_MAP[quality] || LIVE_BITRATE_MAP['480p'];
+  for (const sender of pc.getSenders()) {
+    if (sender.track?.kind !== 'video') continue;
+    try {
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) {
+        params.encodings = [{}];
+      }
+      params.encodings[0].maxBitrate = spec.maxBitrate;
+      params.encodings[0].maxFramerate = spec.maxFramerate;
+      params.encodings[0].scaleResolutionDownBy = spec.scaleDown;
+      void sender.setParameters(params).catch(() => {});
+    } catch {
+      // Ignore browsers that do not support setParameters yet
+    }
+  }
+}
+
 export function LiveRoomModal({
   mode,
   roomId: initialRoomId,
@@ -137,6 +182,8 @@ export function LiveRoomModal({
   initialGoalUsd,
   initialGoalLabel,
   initialQuality = '720p',
+  networkQuality = '480p',
+  dataSaver = false,
   currentUserHandle,
   currentUserName,
   currentUserAvatar,
@@ -150,6 +197,29 @@ export function LiveRoomModal({
   onGiftCompleted,
   onClose,
 }: LiveRoomModalProps) {
+  const [liveQualityOverride, setLiveQualityOverride] = useState<ResolvedVideoQuality | null>(null);
+  const effectiveLiveQuality: ResolvedVideoQuality =
+    liveQualityOverride ??
+    (dataSaver
+      ? networkQuality === '144p'
+        ? '144p'
+        : '240p'
+      : mode === 'host'
+        ? initialQuality === '1080p' && (networkQuality === '720p' || networkQuality === '1080p')
+          ? '1080p'
+          : networkQuality
+        : networkQuality);
+  const effectiveLiveQualityRef = useRef<ResolvedVideoQuality>(effectiveLiveQuality);
+  useEffect(() => {
+    effectiveLiveQualityRef.current = effectiveLiveQuality;
+    if (mode === 'viewer' && activeRoomIdRef.current && liveSocket.connected) {
+      liveSocket.sendRaw({
+        type: 'live:quality',
+        roomId: activeRoomIdRef.current,
+        quality: effectiveLiveQuality,
+      });
+    }
+  }, [effectiveLiveQuality, mode, liveSocket.connected, liveSocket]);
   const [activeRoomId, setActiveRoomId] = useState<string | null>(initialRoomId);
   const [facingMode, setFacingMode] = useState<'user' | 'environment'>('user');
   const [micMuted, setMicMuted] = useState(false);
@@ -340,8 +410,9 @@ export function LiveRoomModal({
 
       if (navigator.mediaDevices?.getUserMedia) {
         const isAudioOnly = initialLiveMode === 'audio';
-        const targetWidth = initialQuality === '1080p' ? 1080 : 720;
-        const targetHeight = initialQuality === '1080p' ? 1920 : 1280;
+        const capSpec = LIVE_BITRATE_MAP[effectiveLiveQualityRef.current] || LIVE_BITRATE_MAP['480p'];
+        const targetWidth = capSpec.width;
+        const targetHeight = capSpec.height;
         try {
           const stream = await navigator.mediaDevices.getUserMedia(
             isAudioOnly
@@ -351,6 +422,7 @@ export function LiveRoomModal({
                     facingMode,
                     width: { ideal: targetWidth },
                     height: { ideal: targetHeight },
+                    frameRate: { ideal: capSpec.maxFramerate, max: 30 },
                   },
                   audio: true,
                 }
@@ -374,6 +446,7 @@ export function LiveRoomModal({
                   facingMode,
                   width: { ideal: targetWidth },
                   height: { ideal: targetHeight },
+                  frameRate: { ideal: capSpec.maxFramerate, max: 30 },
                 },
                 audio: false,
               });
@@ -398,29 +471,42 @@ export function LiveRoomModal({
         setCameraError('Diffusion caméra non supportée sur ce navigateur.');
       }
 
-      // Send lightweight thumbnail + NAT fallback frame every 2.5s
-      frameTimer = window.setInterval(() => {
-        const vid = videoRef.current;
-        const rId = activeRoomIdRef.current;
-        if (!vid || !rId || vid.videoWidth === 0) return;
-        if (!canvasRef.current) {
-          canvasRef.current = document.createElement('canvas');
-        }
-        const canvas = canvasRef.current;
-        const targetW = 320;
-        const targetH = Math.round((vid.videoHeight / vid.videoWidth) * targetW) || 480;
-        canvas.width = targetW;
-        canvas.height = targetH;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) return;
-        ctx.drawImage(vid, 0, 0, targetW, targetH);
-        const frameDataUrl = canvas.toDataURL('image/jpeg', 0.55);
-        liveSocket.sendRaw({
-          type: 'live:frame',
-          roomId: rId,
-          frameDataUrl,
-        });
-      }, 2500);
+      // Adaptive lightweight fallback frame broadcast (scales down resolution, JPEG quality & interval on weak networks)
+      const scheduleNextFrame = () => {
+        if (cancelled) return;
+        const spec = LIVE_BITRATE_MAP[effectiveLiveQualityRef.current] || LIVE_BITRATE_MAP['480p'];
+        const hasPeers = peerMapRef.current.size > 0;
+        const interval = hasPeers ? Math.max(spec.frameIntervalMs, 9000) : spec.frameIntervalMs;
+        frameTimer = window.setTimeout(() => {
+          if (cancelled) return;
+          if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+            const vid = videoRef.current;
+            const rId = activeRoomIdRef.current;
+            if (vid && rId && vid.videoWidth > 0) {
+              if (!canvasRef.current) {
+                canvasRef.current = document.createElement('canvas');
+              }
+              const canvas = canvasRef.current;
+              const targetW = spec.frameWidth;
+              const targetH = Math.round((vid.videoHeight / vid.videoWidth) * targetW) || 360;
+              canvas.width = targetW;
+              canvas.height = targetH;
+              const ctx = canvas.getContext('2d');
+              if (ctx) {
+                ctx.drawImage(vid, 0, 0, targetW, targetH);
+                const frameDataUrl = canvas.toDataURL('image/jpeg', spec.frameQ);
+                liveSocket.sendRaw({
+                  type: 'live:frame',
+                  roomId: rId,
+                  frameDataUrl,
+                });
+              }
+            }
+          }
+          scheduleNextFrame();
+        }, interval);
+      };
+      scheduleNextFrame();
     };
 
     startHostBroadcast();
@@ -428,7 +514,7 @@ export function LiveRoomModal({
     return () => {
       cancelled = true;
       startedSentRef.current = false;
-      if (frameTimer !== null) window.clearInterval(frameTimer);
+      if (frameTimer !== null) window.clearTimeout(frameTimer);
       liveSocket.sendRaw({ type: 'live:stop' });
       stopAllPeers();
       stopLocalMedia();
@@ -609,6 +695,7 @@ export function LiveRoomModal({
             pc.addTrack(track, localStreamRef.current);
           }
         }
+        applyPeerVideoBitrate(pc, effectiveLiveQualityRef.current);
 
         pc.onicecandidate = (ev) => {
           if (ev.candidate && activeRoomIdRef.current) {
@@ -635,6 +722,13 @@ export function LiveRoomModal({
         }
       }
 
+      if (mode === 'host' && msg.type === 'live:quality' && msg.fromId && msg.quality) {
+        const pc = peerMapRef.current.get(msg.fromId);
+        if (pc) {
+          applyPeerVideoBitrate(pc, msg.quality);
+        }
+      }
+
       if (mode === 'host' && msg.type === 'live:viewer-left' && msg.fromId) {
         const pc = peerMapRef.current.get(msg.fromId);
         if (pc) {
@@ -647,6 +741,7 @@ export function LiveRoomModal({
         const pc = peerMapRef.current.get(msg.fromId);
         if (pc) {
           await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp)).catch(() => {});
+          applyPeerVideoBitrate(pc, effectiveLiveQualityRef.current);
         }
       }
 
@@ -1088,8 +1183,31 @@ export function LiveRoomModal({
                 )}
               </div>
 
-              {/* Right: Viewer Count + Single Close / End Button */}
+              {/* Right: Adaptive Quality Pill + Viewer Count + Single Close / End Button */}
               <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const idx = LIVE_CYCLE_ORDER.indexOf(effectiveLiveQuality);
+                    const next =
+                      liveQualityOverride === null
+                        ? '240p'
+                        : idx === LIVE_CYCLE_ORDER.length - 1
+                          ? null
+                          : LIVE_CYCLE_ORDER[idx + 1];
+                    setLiveQualityOverride(next);
+                    if (mode === 'host' && next) {
+                      for (const pc of peerMapRef.current.values()) {
+                        applyPeerVideoBitrate(pc, next);
+                      }
+                    }
+                  }}
+                  title="Adapter la qualité du direct"
+                  aria-label={`Qualité du direct : ${liveQualityOverride ? effectiveLiveQuality : `Auto ${effectiveLiveQuality}`}`}
+                  className="h-8 px-2 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md border border-white/10 text-[10.5px] font-bold text-[#25F4EE] font-mono-num whitespace-nowrap cursor-pointer active:scale-95 transition-transform"
+                >
+                  {liveQualityOverride ? effectiveLiveQuality : `Auto ${effectiveLiveQuality}`}
+                </button>
                 <div className="h-8 px-2.5 rounded-full bg-black/45 backdrop-blur-md border border-white/10 text-[11.5px] font-semibold inline-flex items-center gap-1.5 font-mono-num tabular-nums">
                   <Eye className="w-3.5 h-3.5 text-white/90" />
                   <span>{liveSocket.activeViewerCount}</span>

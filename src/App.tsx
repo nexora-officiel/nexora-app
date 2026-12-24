@@ -54,10 +54,12 @@ import {
 import { OfflineIndicator } from './components/OfflineIndicator';
 import {
   apiFetch,
+  authFetchWithRetry,
   clearAuthTokenIfMatches,
   ensureActiveSession,
   getAuthEpoch,
   getAuthToken,
+  onAuthTokenChange,
   readJsonResponse,
   setAuthToken,
 } from './utils/apiClient';
@@ -512,7 +514,8 @@ export default function App() {
     }
   }, [creatorLedger, profile.handle]);
 
-  // Restore verified HttpOnly cookie session on startup
+  // Restore verified persistent session (Bearer token or HttpOnly cookie) and keep it synced
+  // across foreground resumes, reconnects, and browser tabs
   useEffect(() => {
     let active = true;
     try {
@@ -521,9 +524,87 @@ export default function App() {
       // Ignore
     }
 
+    const applySessionUser = (sessionUser: AuthSessionUser, token?: string | null) => {
+      if (token) {
+        setAuthToken(token, 'set');
+        liveSocket.syncAuth(token);
+      } else {
+        const current = getAuthToken();
+        if (current) liveSocket.syncAuth(current);
+      }
+      setIsAuthenticated(true);
+      setProfile((prev) => ({
+        ...prev,
+        registered: true,
+        role: sessionUser.role,
+        displayName: sessionUser.displayName,
+        handle: sessionUser.handle,
+        bio: sessionUser.bio ?? prev.bio,
+        avatarUrl: sessionUser.avatarUrl ?? prev.avatarUrl,
+        countryCode: sessionUser.countryCode,
+        email: sessionUser.email ?? prev.email,
+        phone: sessionUser.phone ?? prev.phone,
+        is18Plus: sessionUser.is18Plus,
+        isProfessional:
+          sessionUser.role === 'owner'
+            ? true
+            : Boolean(sessionUser.isProfessional),
+        proCategory:
+          sessionUser.proCategory ||
+          (sessionUser.role === 'owner'
+            ? 'Propriétaire & Fondateur'
+            : prev.proCategory || 'Créateur vidéo'),
+        isVerified:
+          sessionUser.role === 'owner'
+            ? true
+            : Boolean(sessionUser.isVerified),
+        identityVerified:
+          sessionUser.identityVerified ?? prev.identityVerified,
+        identityDocType:
+          sessionUser.identityDocType ?? prev.identityDocType,
+        identityVerifiedAt:
+          sessionUser.identityVerifiedAt ?? prev.identityVerifiedAt,
+        monetizationNotifyEnabled:
+          sessionUser.monetizationNotifyEnabled ??
+          prev.monetizationNotifyEnabled,
+      }));
+    };
+
+    const syncSessionFromServer = (force = false) => {
+      const startEpoch = getAuthEpoch();
+      const startToken = getAuthToken();
+      void ensureActiveSession(force)
+        .then((result) => {
+          if (!active) return;
+          if (getAuthEpoch() !== startEpoch && !result.authenticated) return;
+          if (result.networkError || result.isProxyRedirect) return;
+          if (result.authenticated) {
+            if (result.sessionUser && typeof result.sessionUser.handle === 'string') {
+              applySessionUser(result.sessionUser as unknown as AuthSessionUser, result.token);
+            } else {
+              if (result.token) liveSocket.syncAuth(result.token);
+              setIsAuthenticated(true);
+            }
+          } else if (startToken === getAuthToken() || !getAuthToken()) {
+            liveSocket.syncAuth(null);
+            setIsAuthenticated(false);
+          }
+        })
+        .catch(() => {});
+    };
+
+    const unsubscribeAuth = onAuthTokenChange((token, reason) => {
+      if (!active) return;
+      liveSocket.syncAuth(token);
+      setIsAuthenticated(Boolean(token));
+      if (reason === 'storage' && token) {
+        syncSessionFromServer(true);
+      }
+    });
+
+    // Initial mount check always hits server once to hydrate/renew cookie + token
     const startEpoch = getAuthEpoch();
     const startToken = getAuthToken();
-
     apiFetch('/api/auth/status', { cache: 'no-store' })
       .then(async (res) => {
         if (!res.ok) return null;
@@ -536,61 +617,35 @@ export default function App() {
       })
       .then((data) => {
         if (!active || !data) return;
-        // Ignore stale mount response if user logged in/out while request was in flight
         if (getAuthEpoch() !== startEpoch) return;
         if (data.sessionUser) {
-          if (data.token) {
-            setAuthToken(data.token);
-            liveSocket.syncAuth(data.token);
-          } else if (startToken) {
-            liveSocket.syncAuth(startToken);
-          }
-          setIsAuthenticated(true);
-          setProfile((prev) => ({
-            ...prev,
-            registered: true,
-            role: data.sessionUser!.role,
-            displayName: data.sessionUser!.displayName,
-            handle: data.sessionUser!.handle,
-            bio: data.sessionUser!.bio ?? prev.bio,
-            avatarUrl: data.sessionUser!.avatarUrl ?? prev.avatarUrl,
-            countryCode: data.sessionUser!.countryCode,
-            email: data.sessionUser!.email ?? prev.email,
-            phone: data.sessionUser!.phone ?? prev.phone,
-            is18Plus: data.sessionUser!.is18Plus,
-            isProfessional:
-              data.sessionUser!.role === 'owner'
-                ? true
-                : Boolean(data.sessionUser!.isProfessional),
-            proCategory:
-              data.sessionUser!.proCategory ||
-              (data.sessionUser!.role === 'owner'
-                ? 'Propriétaire & Fondateur'
-                : prev.proCategory || 'Créateur vidéo'),
-            isVerified:
-              data.sessionUser!.role === 'owner'
-                ? true
-                : Boolean(data.sessionUser!.isVerified),
-            identityVerified:
-              data.sessionUser!.identityVerified ?? prev.identityVerified,
-            identityDocType:
-              data.sessionUser!.identityDocType ?? prev.identityDocType,
-            identityVerifiedAt:
-              data.sessionUser!.identityVerifiedAt ?? prev.identityVerifiedAt,
-            monetizationNotifyEnabled:
-              data.sessionUser!.monetizationNotifyEnabled ??
-              prev.monetizationNotifyEnabled,
-          }));
+          applySessionUser(data.sessionUser, data.token);
         } else if (clearAuthTokenIfMatches(startToken)) {
-          // Server explicitly confirmed no active session for the same token
           liveSocket.syncAuth(null);
           setIsAuthenticated(false);
         }
       })
       .catch(() => {});
 
+    const onVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        syncSessionFromServer(false);
+      }
+    };
+    const onOnline = () => {
+      syncSessionFromServer(true);
+    };
+
+    document.addEventListener('visibilitychange', onVisibilityOrFocus);
+    window.addEventListener('focus', onVisibilityOrFocus);
+    window.addEventListener('online', onOnline);
+
     return () => {
       active = false;
+      unsubscribeAuth();
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus);
+      window.removeEventListener('focus', onVisibilityOrFocus);
+      window.removeEventListener('online', onOnline);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -915,7 +970,7 @@ export default function App() {
 
   const handleLogout = async () => {
     await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
-    setAuthToken(null);
+    setAuthToken(null, 'logout');
     liveSocket.syncAuth(null);
     setIsAuthenticated(false);
     setThreads([]);
@@ -961,12 +1016,12 @@ export default function App() {
       ...prev,
       likesCount: Math.max(0, prev.likesCount + delta),
     }));
-    apiFetch(`/api/feed/${encodeURIComponent(videoId)}/like`, {
+    authFetchWithRetry(`/api/feed/${encodeURIComponent(videoId)}/like`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ liked: nextLikedState }),
     })
-      .then((res) => (res.ok ? res.json() : null))
+      .then(({ res }) => (res && res.ok ? res.json() : null))
       .then((updated: VideoPost | null) => {
         if (updated) {
           setVideos((prev) => prev.map((v) => (v.id === videoId ? updated : v)));
@@ -1004,12 +1059,12 @@ export default function App() {
             }
       )
     );
-    apiFetch(`/api/feed/${encodeURIComponent(videoId)}/bookmark`, {
+    authFetchWithRetry(`/api/feed/${encodeURIComponent(videoId)}/bookmark`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ bookmarked: nextBookmarkedState }),
     })
-      .then((res) => (res.ok ? res.json() : null))
+      .then(({ res }) => (res && res.ok ? res.json() : null))
       .then((updated: VideoPost | null) => {
         if (updated) {
           setVideos((prev) => prev.map((v) => (v.id === videoId ? updated : v)));
@@ -1052,12 +1107,12 @@ export default function App() {
       ...prev,
       followingCount: Math.max(0, prev.followingCount + delta),
     }));
-    apiFetch(`/api/feed/${encodeURIComponent(videoId)}/follow`, {
+    authFetchWithRetry(`/api/feed/${encodeURIComponent(videoId)}/follow`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ followed: nextFollowState }),
     })
-      .then((res) => (res.ok ? res.json() : null))
+      .then(({ res }) => (res && res.ok ? res.json() : null))
       .then((updated: VideoPost | null) => {
         if (updated) {
           setVideos((prev) =>
@@ -1123,12 +1178,12 @@ export default function App() {
       ...prev,
       followingCount: Math.max(0, prev.followingCount + delta),
     }));
-    apiFetch('/api/social/follow', {
+    authFetchWithRetry('/api/social/follow', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ handle, followed }),
     })
-      .then((res) => (res.ok ? res.json() : null))
+      .then(({ res }) => (res && res.ok ? res.json() : null))
       .then(
         (
           data: {
@@ -1177,12 +1232,12 @@ export default function App() {
         followingCount: prev.followingCount + 1,
       }));
     }
-    apiFetch('/api/social/friend', {
+    authFetchWithRetry('/api/social/friend', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ handle, isFriend }),
     })
-      .then((res) => (res.ok ? res.json() : null))
+      .then(({ res }) => (res && res.ok ? res.json() : null))
       .then(
         (
           data: {
@@ -1200,12 +1255,16 @@ export default function App() {
   };
 
   const handleStartChatWithPerson = async (person: CreatorDirectoryItem) => {
-    if (!isAuthenticated) {
-      setAccountModalOpen(true);
-      return;
+    if (!isAuthenticated && !getAuthToken()) {
+      const check = await ensureActiveSession(true);
+      if (!check.authenticated) {
+        setAccountModalOpen(true);
+        return;
+      }
+      setIsAuthenticated(true);
     }
     try {
-      const res = await apiFetch('/api/messages/start', {
+      const { res, refreshed } = await authFetchWithRetry('/api/messages/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1213,11 +1272,14 @@ export default function App() {
           displayName: person.displayName,
         }),
       });
-      if (res.status === 401) {
+      if (res?.status === 401) {
+        if (refreshed && !refreshed.networkError && !refreshed.isProxyRedirect && !refreshed.authenticated) {
+          setIsAuthenticated(false);
+        }
         setAccountModalOpen(true);
         return;
       }
-      if (res.ok) {
+      if (res?.ok) {
         const { data } = await readJsonResponse<{
           threadId?: string;
           threads?: MessageThread[];
@@ -1236,21 +1298,31 @@ export default function App() {
   };
 
   const handleAddComment = async (videoId: string, text: string) => {
-    if (!isAuthenticated) {
-      setAccountModalOpen(true);
-      return;
-    }
-    try {
-      const res = await apiFetch(`/api/feed/${encodeURIComponent(videoId)}/comment`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
-      });
-      if (res.status === 401) {
+    if (!isAuthenticated && !getAuthToken()) {
+      const check = await ensureActiveSession(true);
+      if (!check.authenticated) {
         setAccountModalOpen(true);
         return;
       }
-      if (res.ok) {
+      setIsAuthenticated(true);
+    }
+    try {
+      const { res, refreshed } = await authFetchWithRetry(
+        `/api/feed/${encodeURIComponent(videoId)}/comment`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text }),
+        }
+      );
+      if (res?.status === 401) {
+        if (refreshed && !refreshed.networkError && !refreshed.isProxyRedirect && !refreshed.authenticated) {
+          setIsAuthenticated(false);
+        }
+        setAccountModalOpen(true);
+        return;
+      }
+      if (res?.ok) {
         const { data: updated } = await readJsonResponse<VideoPost>(res);
         if (updated?.id) {
           setVideos((prev) => prev.map((v) => (v.id === videoId ? updated : v)));
@@ -1262,16 +1334,20 @@ export default function App() {
   };
 
   const handleDeleteComment = async (videoId: string, commentId: string) => {
-    if (!isAuthenticated) {
-      setAccountModalOpen(true);
-      return;
+    if (!isAuthenticated && !getAuthToken()) {
+      const check = await ensureActiveSession(true);
+      if (!check.authenticated) {
+        setAccountModalOpen(true);
+        return;
+      }
+      setIsAuthenticated(true);
     }
     try {
-      const res = await apiFetch(
+      const { res } = await authFetchWithRetry(
         `/api/feed/${encodeURIComponent(videoId)}/comment/${encodeURIComponent(commentId)}`,
         { method: 'DELETE' }
       );
-      if (res.ok) {
+      if (res?.ok) {
         const { data: updated } = await readJsonResponse<VideoPost>(res);
         if (updated?.id) {
           setVideos((prev) => prev.map((v) => (v.id === videoId ? updated : v)));
@@ -1287,20 +1363,30 @@ export default function App() {
     description: string,
     musicTitle: string
   ) => {
-    if (!isAuthenticated) {
+    if (!isAuthenticated && !getAuthToken()) {
+      const check = await ensureActiveSession(true);
+      if (!check.authenticated) {
+        setAccountModalOpen(true);
+        return;
+      }
+      setIsAuthenticated(true);
+    }
+    const { res, refreshed } = await authFetchWithRetry(
+      `/api/feed/${encodeURIComponent(videoId)}`,
+      {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ description, musicTitle }),
+      }
+    );
+    if (res?.status === 401) {
+      if (refreshed && !refreshed.networkError && !refreshed.isProxyRedirect && !refreshed.authenticated) {
+        setIsAuthenticated(false);
+      }
       setAccountModalOpen(true);
       return;
     }
-    const res = await apiFetch(`/api/feed/${encodeURIComponent(videoId)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ description, musicTitle }),
-    });
-    if (res.status === 401) {
-      setAccountModalOpen(true);
-      return;
-    }
-    if (res.ok) {
+    if (res?.ok) {
       const { data: updated } = await readJsonResponse<VideoPost>(res);
       if (updated?.id) {
         setVideos((prev) => prev.map((v) => (v.id === videoId ? updated : v)));
@@ -1309,18 +1395,26 @@ export default function App() {
   };
 
   const handleDeleteVideo = async (videoId: string) => {
-    if (!isAuthenticated) {
+    if (!isAuthenticated && !getAuthToken()) {
+      const check = await ensureActiveSession(true);
+      if (!check.authenticated) {
+        setAccountModalOpen(true);
+        return;
+      }
+      setIsAuthenticated(true);
+    }
+    const { res, refreshed } = await authFetchWithRetry(
+      `/api/feed/${encodeURIComponent(videoId)}`,
+      { method: 'DELETE' }
+    );
+    if (res?.status === 401) {
+      if (refreshed && !refreshed.networkError && !refreshed.isProxyRedirect && !refreshed.authenticated) {
+        setIsAuthenticated(false);
+      }
       setAccountModalOpen(true);
       return;
     }
-    const res = await apiFetch(`/api/feed/${encodeURIComponent(videoId)}`, {
-      method: 'DELETE',
-    });
-    if (res.status === 401) {
-      setAccountModalOpen(true);
-      return;
-    }
-    if (res.ok) {
+    if (res?.ok) {
       setVideos((prev) => prev.filter((v) => v.id !== videoId));
     }
   };
@@ -1342,12 +1436,12 @@ export default function App() {
             }
       )
     );
-    apiFetch(`/api/feed/${encodeURIComponent(videoId)}/repost`, {
+    authFetchWithRetry(`/api/feed/${encodeURIComponent(videoId)}/repost`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ reposted: nextReposted }),
     })
-      .then((res) => (res.ok ? res.json() : null))
+      .then(({ res }) => (res && res.ok ? res.json() : null))
       .then((updated: VideoPost | null) => {
         if (updated) {
           setVideos((prev) => prev.map((v) => (v.id === videoId ? updated : v)));
@@ -1373,11 +1467,11 @@ export default function App() {
             }
       )
     );
-    apiFetch(
+    authFetchWithRetry(
       `/api/feed/${encodeURIComponent(videoId)}/comment/${encodeURIComponent(commentId)}/like`,
       { method: 'POST' }
     )
-      .then((res) => (res.ok ? res.json() : null))
+      .then(({ res }) => (res && res.ok ? res.json() : null))
       .then((updated: VideoPost | null) => {
         if (updated) {
           setVideos((prev) => prev.map((v) => (v.id === videoId ? updated : v)));
@@ -1390,12 +1484,16 @@ export default function App() {
     video: VideoPost,
     person: CreatorDirectoryItem
   ) => {
-    if (!isAuthenticated) {
-      setAccountModalOpen(true);
-      return;
+    if (!isAuthenticated && !getAuthToken()) {
+      const check = await ensureActiveSession(true);
+      if (!check.authenticated) {
+        setAccountModalOpen(true);
+        return;
+      }
+      setIsAuthenticated(true);
     }
     try {
-      const startRes = await apiFetch('/api/messages/start', {
+      const { res: startRes } = await authFetchWithRetry('/api/messages/start', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1403,7 +1501,7 @@ export default function App() {
           displayName: person.displayName,
         }),
       });
-      if (!startRes.ok) return;
+      if (!startRes || !startRes.ok) return;
       const startData = (await startRes.json()) as {
         threadId?: string;
         threads?: MessageThread[];
@@ -1425,14 +1523,24 @@ export default function App() {
     video: VideoPost,
     kind: 'duo' | 'collage'
   ) => {
-    if (!isAuthenticated) {
-      setAccountModalOpen(true);
+    const launch = () => {
+      setActiveDraft(null);
+      setDuetSource({ mode: kind, video });
+      setCreateInitialMode('CAMÉRA');
+      setActiveTab('create');
+    };
+    if (!isAuthenticated && !getAuthToken()) {
+      void ensureActiveSession(true).then((check) => {
+        if (!check.authenticated) {
+          setAccountModalOpen(true);
+          return;
+        }
+        setIsAuthenticated(true);
+        launch();
+      });
       return;
     }
-    setActiveDraft(null);
-    setDuetSource({ mode: kind, video });
-    setCreateInitialMode('CAMÉRA');
-    setActiveTab('create');
+    launch();
   };
 
   const handleShareVideo = (videoId: string) => {
@@ -1499,10 +1607,16 @@ export default function App() {
     isSponsored?: boolean;
     durationSec: number;
   }): Promise<{ ok: boolean; error?: string }> => {
-    const sessionCheck = await ensureActiveSession();
-    if (!isAuthenticated && !sessionCheck.authenticated) {
-      setAccountModalOpen(true);
-      return { ok: false, error: 'Veuillez vous connecter avant de publier.' };
+    const hasToken = isAuthenticated || Boolean(getAuthToken());
+    if (!hasToken) {
+      const sessionCheck = await ensureActiveSession(true);
+      if (!sessionCheck.authenticated && !sessionCheck.networkError) {
+        setAccountModalOpen(true);
+        return { ok: false, error: 'Veuillez vous connecter avant de publier.' };
+      }
+      if (sessionCheck.authenticated) {
+        setIsAuthenticated(true);
+      }
     }
     const postPayload = JSON.stringify({
       isLive: payload.mode === 'LIVE',
@@ -1538,32 +1652,31 @@ export default function App() {
       description: payload.description,
       musicTitle: payload.musicTitle,
     });
-    let res = await apiFetch('/api/feed', {
+    const { res, refreshed: publishRefreshed } = await authFetchWithRetry('/api/feed', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: postPayload,
-    }).catch(() => null);
-
-    // One silent session refresh retry if server returned 401
-    let publishRefreshed: Awaited<ReturnType<typeof ensureActiveSession>> | null = null;
-    if (res?.status === 401) {
-      publishRefreshed = await ensureActiveSession(true);
-      if (publishRefreshed.authenticated) {
-        res = await apiFetch('/api/feed', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: postPayload,
-        }).catch(() => null);
-      }
-    }
+    });
 
     if (!res) return { ok: false, error: 'Impossible de contacter le serveur.' };
     if (res.status === 401) {
-      if (publishRefreshed && !publishRefreshed.networkError && !publishRefreshed.authenticated) {
+      if (
+        publishRefreshed &&
+        !publishRefreshed.networkError &&
+        !publishRefreshed.isProxyRedirect &&
+        !publishRefreshed.authenticated
+      ) {
         setIsAuthenticated(false);
+        setAccountModalOpen(true);
+        return {
+          ok: false,
+          error: 'Session expirée : reconnectez-vous pour publier (votre montage est conservé).',
+        };
       }
-      setAccountModalOpen(true);
-      return { ok: false, error: 'Session expirée : reconnectez-vous pour publier (votre montage est conservé).' };
+      return {
+        ok: false,
+        error: 'Vérification de session interrompue. Réessayez dans un instant (votre montage est conservé).',
+      };
     }
     const parsed = await readJsonResponse<VideoPost & { error?: string }>(res);
     if (parsed.isProxyRedirect) {
@@ -1601,37 +1714,37 @@ export default function App() {
     filterCss?: string;
     bgGradient?: string;
   }): Promise<{ ok: boolean; error?: string }> => {
-    const sessionCheck = await ensureActiveSession();
-    if (!isAuthenticated && !sessionCheck.authenticated) {
-      setAccountModalOpen(true);
-      return { ok: false, error: 'Veuillez vous connecter pour publier une story.' };
+    const hasToken = isAuthenticated || Boolean(getAuthToken());
+    if (!hasToken) {
+      const sessionCheck = await ensureActiveSession(true);
+      if (!sessionCheck.authenticated && !sessionCheck.networkError) {
+        setAccountModalOpen(true);
+        return { ok: false, error: 'Veuillez vous connecter pour publier une story.' };
+      }
+      if (sessionCheck.authenticated) {
+        setIsAuthenticated(true);
+      }
     }
     const storyBody = JSON.stringify(payload);
-    let res = await apiFetch('/api/stories', {
+    const { res, refreshed: storyRefreshed } = await authFetchWithRetry('/api/stories', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: storyBody,
-    }).catch(() => null);
-
-    let storyRefreshed: Awaited<ReturnType<typeof ensureActiveSession>> | null = null;
-    if (res?.status === 401) {
-      storyRefreshed = await ensureActiveSession(true);
-      if (storyRefreshed.authenticated) {
-        res = await apiFetch('/api/stories', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: storyBody,
-        }).catch(() => null);
-      }
-    }
+    });
 
     if (!res) return { ok: false, error: 'Impossible de contacter le serveur.' };
     if (res.status === 401) {
-      if (storyRefreshed && !storyRefreshed.networkError && !storyRefreshed.authenticated) {
+      if (
+        storyRefreshed &&
+        !storyRefreshed.networkError &&
+        !storyRefreshed.isProxyRedirect &&
+        !storyRefreshed.authenticated
+      ) {
         setIsAuthenticated(false);
+        setAccountModalOpen(true);
+        return { ok: false, error: 'Session expirée : reconnectez-vous.' };
       }
-      setAccountModalOpen(true);
-      return { ok: false, error: 'Session expirée : reconnectez-vous.' };
+      return { ok: false, error: 'Vérification de session interrompue. Réessayez.' };
     }
     const parsed = await readJsonResponse<StoryItem & { error?: string }>(res);
     if (parsed.isProxyRedirect) {
@@ -1657,18 +1770,26 @@ export default function App() {
   };
 
   const handleDeleteStory = async (storyId: string) => {
-    if (!isAuthenticated) {
+    if (!isAuthenticated && !getAuthToken()) {
+      const check = await ensureActiveSession(true);
+      if (!check.authenticated) {
+        setAccountModalOpen(true);
+        return;
+      }
+      setIsAuthenticated(true);
+    }
+    const { res, refreshed } = await authFetchWithRetry(
+      `/api/stories/${encodeURIComponent(storyId)}`,
+      { method: 'DELETE' }
+    );
+    if (res?.status === 401) {
+      if (refreshed && !refreshed.networkError && !refreshed.isProxyRedirect && !refreshed.authenticated) {
+        setIsAuthenticated(false);
+      }
       setAccountModalOpen(true);
       return;
     }
-    const res = await apiFetch(`/api/stories/${encodeURIComponent(storyId)}`, {
-      method: 'DELETE',
-    });
-    if (res.status === 401) {
-      setAccountModalOpen(true);
-      return;
-    }
-    if (res.ok) {
+    if (res?.ok) {
       setStories((prev) => prev.filter((s) => s.id !== storyId));
     }
   };
@@ -1700,36 +1821,51 @@ export default function App() {
   };
 
   const handleSendMessage = (threadId: string, text: string) => {
-    if (!isAuthenticated) {
-      setAccountModalOpen(true);
+    const sendNow = () => {
+      const now = new Date();
+      const timeLabel = `${String(now.getHours()).padStart(2, '0')}:${String(
+        now.getMinutes()
+      ).padStart(2, '0')}`;
+      setThreads((prev) =>
+        prev.map((t) =>
+          t.id === threadId
+            ? {
+                ...t,
+                lastMessage: text,
+                timeAgo: 'à l’instant',
+                messages: [
+                  ...t.messages,
+                  { id: `m-${Date.now()}`, sender: 'me', text, time: timeLabel },
+                ],
+              }
+            : t
+        )
+      );
+      void authFetchWithRetry(`/api/messages/${encodeURIComponent(threadId)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text }),
+      }).then(({ res, refreshed }) => {
+        if (res?.status === 401) {
+          if (refreshed && !refreshed.networkError && !refreshed.isProxyRedirect && !refreshed.authenticated) {
+            setIsAuthenticated(false);
+          }
+          setAccountModalOpen(true);
+        }
+      });
+    };
+    if (!isAuthenticated && !getAuthToken()) {
+      void ensureActiveSession(true).then((check) => {
+        if (!check.authenticated) {
+          setAccountModalOpen(true);
+          return;
+        }
+        setIsAuthenticated(true);
+        sendNow();
+      });
       return;
     }
-    const now = new Date();
-    const timeLabel = `${String(now.getHours()).padStart(2, '0')}:${String(
-      now.getMinutes()
-    ).padStart(2, '0')}`;
-    setThreads((prev) =>
-      prev.map((t) =>
-        t.id === threadId
-          ? {
-              ...t,
-              lastMessage: text,
-              timeAgo: 'à l’instant',
-              messages: [
-                ...t.messages,
-                { id: `m-${Date.now()}`, sender: 'me', text, time: timeLabel },
-              ],
-            }
-          : t
-      )
-    );
-    apiFetch(`/api/messages/${encodeURIComponent(threadId)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text }),
-    })
-      .then((res) => (res.status === 401 ? setAccountModalOpen(true) : null))
-      .catch(() => {});
+    sendNow();
   };
 
   const handleMarkThreadRead = (threadId: string) => {
@@ -2583,6 +2719,8 @@ export default function App() {
             initialIndex={storyViewerIndex}
             currentUserHandle={profile.handle}
             currentUserRole={profile.role}
+            videoQuality={networkProfile.resolvedQuality}
+            dataSaver={settings.dataSaver || settings.lowBandwidthMode}
             onDeleteStory={handleDeleteStory}
             onAddStoryClick={openAddStory}
             onClose={() => setStoryViewerIndex(null)}
@@ -2603,6 +2741,8 @@ export default function App() {
             initialGoalUsd={activeLiveSession.launchConfig?.goalUsd}
             initialGoalLabel={activeLiveSession.launchConfig?.goalLabel}
             initialQuality={activeLiveSession.launchConfig?.quality}
+            networkQuality={networkProfile.resolvedQuality}
+            dataSaver={settings.dataSaver || settings.lowBandwidthMode}
             currentUserHandle={profile.handle}
             currentUserName={profile.displayName}
             currentUserAvatar={profile.avatarUrl}

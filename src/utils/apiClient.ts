@@ -24,21 +24,62 @@ function writeStoredString(key: string, value: string | null): void {
   }
 }
 
-// Persistent session token & guest client ID (cleared only on explicit logout)
+export type AuthTokenChangeReason = 'set' | 'cleared' | 'storage' | 'logout';
+type AuthTokenListener = (token: string | null, reason: AuthTokenChangeReason) => void;
+
+const authTokenListeners = new Set<AuthTokenListener>();
+
+function emitAuthTokenChange(token: string | null, reason: AuthTokenChangeReason): void {
+  for (const listener of authTokenListeners) {
+    try {
+      listener(token, reason);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+}
+
+export function onAuthTokenChange(listener: AuthTokenListener): () => void {
+  authTokenListeners.add(listener);
+  return () => {
+    authTokenListeners.delete(listener);
+  };
+}
+
+// Persistent session token & guest client ID (cleared only on explicit logout or confirmed server invalidation)
 let memoryAuthToken: string | null = readStoredString(AUTH_TOKEN_STORAGE_KEY);
 let memoryGuestId: string | null = readStoredString(GUEST_ID_STORAGE_KEY);
 let authEpoch = 0;
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (ev) => {
+    if (ev.key !== AUTH_TOKEN_STORAGE_KEY) return;
+    const next = ev.newValue && ev.newValue.trim() ? ev.newValue.trim() : null;
+    if (next === memoryAuthToken) return;
+    memoryAuthToken = next;
+    authEpoch += 1;
+    lastSessionCheckAt = next ? Date.now() : 0;
+    emitAuthTokenChange(next, 'storage');
+  });
+}
 
 export function getAuthEpoch(): number {
   return authEpoch;
 }
 
-export function setAuthToken(token: string | null): void {
+export function setAuthToken(
+  token: string | null,
+  reason?: AuthTokenChangeReason
+): void {
   const clean = token && token.trim() ? token.trim() : null;
+  const changed = memoryAuthToken !== clean;
   memoryAuthToken = clean;
   authEpoch += 1;
   lastSessionCheckAt = clean ? Date.now() : 0;
   writeStoredString(AUTH_TOKEN_STORAGE_KEY, clean);
+  if (changed || reason === 'logout') {
+    emitAuthTokenChange(clean, reason ?? (clean ? 'set' : 'cleared'));
+  }
 }
 
 export function getAuthToken(): string | null {
@@ -51,7 +92,7 @@ export function getAuthToken(): string | null {
 export function clearAuthTokenIfMatches(expectedToken: string | null): boolean {
   const current = getAuthToken();
   if (current === expectedToken) {
-    setAuthToken(null);
+    setAuthToken(null, 'cleared');
     return true;
   }
   return false;
@@ -93,27 +134,48 @@ export function apiFetch(
   });
 }
 
-let lastSessionCheckAt = 0;
-let inFlightSessionRefresh: Promise<{
+const inFlightGetMap = new Map<string, Promise<Response>>();
+
+/**
+ * Deduplicates simultaneous identical GET requests so rapid renders or tab switches
+ * share a single network round-trip instead of downloading the same JSON twice.
+ */
+export function dedupedApiFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  const method = (init.method || 'GET').toUpperCase();
+  if (method !== 'GET') {
+    return apiFetch(input, init);
+  }
+  const existing = inFlightGetMap.get(input);
+  if (existing) {
+    return existing.then((res) => res.clone());
+  }
+  const promise = apiFetch(input, init).finally(() => {
+    inFlightGetMap.delete(input);
+  });
+  inFlightGetMap.set(input, promise);
+  return promise.then((res) => res.clone());
+}
+
+export interface SessionCheckResult {
   authenticated: boolean;
   networkError: boolean;
   isProxyRedirect: boolean;
   token: string | null;
-}> | null = null;
+  sessionUser?: Record<string, unknown> | null;
+}
+
+let lastSessionCheckAt = 0;
+let inFlightSessionRefresh: Promise<SessionCheckResult> | null = null;
 
 /**
  * Silently refreshes the active session token & cookie before sensitive actions
- * (video/image uploads, publishing). Never logs the user out on transient network errors.
+ * (video/image uploads, publishing, social actions). Never logs the user out on
+ * transient network errors or preview proxy redirects.
  */
-export async function ensureActiveSession(force = false): Promise<{
-  authenticated: boolean;
-  networkError: boolean;
-  isProxyRedirect: boolean;
-  token: string | null;
-}> {
+export async function ensureActiveSession(force = false): Promise<SessionCheckResult> {
   const existingToken = getAuthToken();
   const now = Date.now();
-  if (!force && existingToken && now - lastSessionCheckAt < 60_000) {
+  if (!force && existingToken && now - lastSessionCheckAt < 45_000) {
     return {
       authenticated: true,
       networkError: false,
@@ -125,11 +187,12 @@ export async function ensureActiveSession(force = false): Promise<{
     return inFlightSessionRefresh;
   }
   const requestEpoch = authEpoch;
-  inFlightSessionRefresh = (async () => {
+  const requestToken = existingToken;
+  inFlightSessionRefresh = (async (): Promise<SessionCheckResult> => {
     try {
       const res = await apiFetch('/api/auth/status', { cache: 'no-store' });
       const parsed = await readJsonResponse<{
-        sessionUser?: { handle?: string } | null;
+        sessionUser?: Record<string, unknown> | null;
         token?: string | null;
       }>(res);
       if (parsed.isProxyRedirect) {
@@ -160,22 +223,28 @@ export async function ensureActiveSession(force = false): Promise<{
       }
       lastSessionCheckAt = Date.now();
       if (parsed.data.sessionUser) {
-        const resolvedToken = parsed.data.token || existingToken;
-        if (parsed.data.token && parsed.data.token !== existingToken) {
-          setAuthToken(parsed.data.token);
+        const resolvedToken = parsed.data.token || requestToken;
+        if (resolvedToken && resolvedToken !== requestToken) {
+          setAuthToken(resolvedToken, 'set');
         }
         return {
           authenticated: true,
           networkError: false,
           isProxyRedirect: false,
           token: resolvedToken,
+          sessionUser: parsed.data.sessionUser,
         };
+      }
+      // Server explicitly confirmed no active session for this exact token
+      if (requestToken) {
+        clearAuthTokenIfMatches(requestToken);
       }
       return {
         authenticated: false,
         networkError: false,
         isProxyRedirect: false,
         token: null,
+        sessionUser: null,
       };
     } catch {
       return {
@@ -190,6 +259,32 @@ export async function ensureActiveSession(force = false): Promise<{
   })();
 
   return inFlightSessionRefresh;
+}
+
+/**
+ * Performs an authenticated fetch and transparently retries once if a 401 is
+ * resolved by refreshing the active server session (e.g. HttpOnly cookie valid
+ * or stale token renewed).
+ */
+export async function authFetchWithRetry(
+  input: string,
+  init: RequestInit = {}
+): Promise<{ res: Response | null; refreshed: SessionCheckResult | null }> {
+  let res = await apiFetch(input, init).catch(() => null);
+  if (!res || res.status !== 401) {
+    return { res, refreshed: null };
+  }
+  const refreshed = await ensureActiveSession(true);
+  if (refreshed.authenticated) {
+    const retryHeaders = new Headers(init.headers);
+    if (refreshed.token) {
+      retryHeaders.set('Authorization', `Bearer ${refreshed.token}`);
+    } else {
+      retryHeaders.delete('Authorization');
+    }
+    res = await apiFetch(input, { ...init, headers: retryHeaders }).catch(() => null);
+  }
+  return { res, refreshed };
 }
 
 export interface SafeJsonResult<T> {

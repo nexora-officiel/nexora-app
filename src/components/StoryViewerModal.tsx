@@ -9,7 +9,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { StoryItem, UserRole } from '../types/nexora';
+import { ResolvedVideoQuality, StoryItem, UserRole } from '../types/nexora';
 import { NexoraAvatarCrest, VerifiedBadge } from './NexoraLogo';
 import { buildAdaptiveMediaUrl } from '../utils/videoEngine';
 
@@ -18,6 +18,8 @@ interface StoryViewerModalProps {
   initialIndex?: number;
   currentUserHandle: string;
   currentUserRole: UserRole;
+  videoQuality?: ResolvedVideoQuality;
+  dataSaver?: boolean;
   onDeleteStory: (storyId: string) => Promise<void> | void;
   onAddStoryClick?: () => void;
   onClose: () => void;
@@ -37,6 +39,8 @@ export function StoryViewerModal({
   initialIndex = 0,
   currentUserHandle,
   currentUserRole,
+  videoQuality = '480p',
+  dataSaver = false,
   onDeleteStory,
   onAddStoryClick,
   onClose,
@@ -230,11 +234,11 @@ export function StoryViewerModal({
             <video
               key={current.id}
               ref={videoRef}
-              src={buildAdaptiveMediaUrl(current.videoUrl, 'medium') || current.videoUrl}
-              poster={buildAdaptiveMediaUrl(current.videoUrl, 'low', { poster: true })}
+              src={buildAdaptiveMediaUrl(current.videoUrl, videoQuality) || current.videoUrl}
+              poster={buildAdaptiveMediaUrl(current.videoUrl, '240p', { poster: true })}
               autoPlay
               playsInline
-              preload="auto"
+              preload={dataSaver ? 'metadata' : 'auto'}
               style={{ filter: current.filterCss }}
               onTimeUpdate={(e) => {
                 const el = e.currentTarget;
@@ -248,8 +252,10 @@ export function StoryViewerModal({
           ) : current.imageUrl ? (
             <img
               key={current.id}
-              src={current.imageUrl}
+              src={buildAdaptiveMediaUrl(current.imageUrl, videoQuality) || current.imageUrl}
               alt={current.textOverlay || 'Story NEXORA'}
+              loading="lazy"
+              decoding="async"
               referrerPolicy="no-referrer"
               style={{ filter: current.filterCss }}
               className="w-full h-full object-cover"

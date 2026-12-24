@@ -399,8 +399,9 @@ export interface OwnerLedgerState {
   history: OwnerHistoryItem[];
 }
 
-export type VideoQualityMode = 'auto' | 'high' | 'medium' | 'low';
-export type ResolvedVideoQuality = 'high' | 'medium' | 'low';
+export type VideoQualityTier = '144p' | '240p' | '360p' | '480p' | '720p' | '1080p';
+export type VideoQualityMode = 'auto' | 'high' | 'medium' | 'low' | VideoQualityTier;
+export type ResolvedVideoQuality = VideoQualityTier;
 export type PreloadStrategy = 'smart' | 'wifi_only' | 'off';
 
 export interface NetworkProfileState {
@@ -413,6 +414,9 @@ export interface NetworkProfileState {
   isSlowConnection: boolean;
   shouldPreloadNext: boolean;
   preloadDepth: 'full_prefetch' | 'initial_chunk' | 'poster_only' | 'none';
+  preloadBytesLimit: number;
+  cdnEnabled?: boolean;
+  cdnBaseUrl?: string;
 }
 
 export interface AppSettings {

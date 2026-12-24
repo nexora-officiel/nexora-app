@@ -261,10 +261,16 @@ export function HomeFeedView({
   const effectiveQuality =
     networkProfile?.resolvedQuality ??
     (dataSaver || lowBandwidthMode
-      ? 'low'
+      ? '240p'
       : videoQuality === 'auto'
-        ? 'medium'
-        : videoQuality);
+        ? '480p'
+        : videoQuality === 'low'
+          ? '240p'
+          : videoQuality === 'medium'
+            ? '480p'
+            : videoQuality === 'high'
+              ? '720p'
+              : videoQuality);
   const effectivePreloadDepth =
     networkProfile?.preloadDepth ??
     (dataSaver || lowBandwidthMode ? 'poster_only' : 'initial_chunk');
@@ -607,6 +613,7 @@ export function HomeFeedView({
           imageUrl: nextSlide.imageUrl,
           quality: effectiveQuality,
           depth: effectivePreloadDepth,
+          preloadBytesLimit: networkProfile?.preloadBytesLimit,
           smartCacheEnabled,
           dataSaver,
           signal: controller.signal,
@@ -940,10 +947,6 @@ export function HomeFeedView({
 
   const submitComment = (e: React.FormEvent, targetVideoId: string) => {
     e.preventDefault();
-    if (!isAuthenticated) {
-      onRequireAuth();
-      return;
-    }
     if (!commentInput.trim()) return;
     onAddComment(targetVideoId, commentInput.trim());
     setCommentInput('');
@@ -1667,9 +1670,9 @@ export function HomeFeedView({
                 {filteredVideos.map((vid, idx) => {
                   const rawVidSrc = vid.videoUrl || vid.videoDataUrl;
                   const thumbSrc =
-                    vid.thumbnailUrl ||
-                    buildAdaptiveMediaUrl(vid.imageUrl, 'medium') ||
-                    buildAdaptiveMediaUrl(vid.videoUrl, 'medium', { poster: true });
+                    buildAdaptiveMediaUrl(vid.thumbnailUrl, '360p') ||
+                    buildAdaptiveMediaUrl(vid.imageUrl, '360p') ||
+                    buildAdaptiveMediaUrl(vid.videoUrl, '360p', { poster: true });
                   return (
                     <div
                       key={vid.id}
@@ -1688,7 +1691,7 @@ export function HomeFeedView({
                       <div className="relative aspect-[3/4] rounded-md overflow-hidden bg-neutral-100">
                         {rawVidSrc && !dataSaver && !lowBandwidthMode ? (
                           <video
-                            src={buildAdaptiveMediaUrl(rawVidSrc, 'low') || rawVidSrc}
+                            src={buildAdaptiveMediaUrl(rawVidSrc, '240p') || rawVidSrc}
                             poster={thumbSrc || undefined}
                             autoPlay
                             muted
@@ -1708,7 +1711,7 @@ export function HomeFeedView({
                           />
                         ) : rawVidSrc ? (
                           <video
-                            src={buildAdaptiveMediaUrl(rawVidSrc, 'low') || rawVidSrc}
+                            src={buildAdaptiveMediaUrl(rawVidSrc, '240p') || rawVidSrc}
                             muted
                             playsInline
                             preload="metadata"
@@ -1900,16 +1903,20 @@ export function HomeFeedView({
               const adaptedVideoSrc = buildAdaptiveMediaUrl(rawVideoSrc, effectiveQuality);
               const videoSrc = cachedSrcById[video.id] || adaptedVideoSrc;
               const posterSrc =
-                video.thumbnailUrl ||
+                buildAdaptiveMediaUrl(video.thumbnailUrl, effectiveQuality) ||
                 buildAdaptiveMediaUrl(video.imageUrl, effectiveQuality) ||
                 buildAdaptiveMediaUrl(video.videoUrl, effectiveQuality, { poster: true });
               const isVideoReady = !!readyVideoIds[video.id];
               const videoPreloadMode: 'auto' | 'metadata' | 'none' =
                 isCurrentSlide && !dataSaver && !lowBandwidthMode
                   ? 'auto'
-                  : isCurrentSlide || (isNextSlide && effectivePreloadDepth !== 'none')
+                  : isCurrentSlide
                     ? 'metadata'
-                    : 'none';
+                    : isNextSlide &&
+                        effectivePreloadDepth !== 'none' &&
+                        effectivePreloadDepth !== 'poster_only'
+                      ? 'metadata'
+                      : 'none';
               const isOwner = canManageVideo(video);
               const progressPct = progressById[video.id] ?? 0;
               const activeSpeed = playbackSpeedById[video.id] ?? video.playbackSpeed ?? 1;
@@ -2143,7 +2150,7 @@ export function HomeFeedView({
                       <div className="relative w-full h-full bg-black overflow-hidden">
                         {useContainFit && (
                           <img
-                            src={buildAdaptiveMediaUrl(video.imageUrl, 'low') || video.imageUrl}
+                            src={buildAdaptiveMediaUrl(video.imageUrl, '240p') || video.imageUrl}
                             alt=""
                             aria-hidden="true"
                             referrerPolicy="no-referrer"
@@ -3393,11 +3400,7 @@ export function HomeFeedView({
                     <span>Qualité &amp; Données mobiles</span>
                   </span>
                   <span className="text-[11px] font-semibold text-[#25F4EE]">
-                    {effectiveQuality === 'low'
-                      ? 'Éco 360p'
-                      : effectiveQuality === 'medium'
-                        ? '480p'
-                        : 'HD 720p'}
+                    {dataSaver ? `Éco · ${effectiveQuality}` : effectiveQuality}
                   </span>
                 </div>
                 {onChangeVideoQuality && (
@@ -3405,9 +3408,12 @@ export function HomeFeedView({
                     {(
                       [
                         { id: 'auto', label: 'Auto' },
-                        { id: 'high', label: 'HD' },
-                        { id: 'medium', label: '480p' },
-                        { id: 'low', label: 'Éco 360p' },
+                        { id: '144p', label: '144p' },
+                        { id: '240p', label: '240p' },
+                        { id: '360p', label: '360p' },
+                        { id: '480p', label: '480p' },
+                        { id: '720p', label: '720p' },
+                        { id: '1080p', label: '1080p' },
                       ] as const
                     ).map((opt) => (
                       <button
@@ -3417,7 +3423,7 @@ export function HomeFeedView({
                           onChangeVideoQuality(opt.id);
                           showToast(`Qualité : ${opt.label}`, 1600);
                         }}
-                        className={`h-9 rounded-xl text-[11px] font-bold cursor-pointer transition-colors ${
+                        className={`h-8 rounded-xl text-[11px] font-bold cursor-pointer transition-colors ${
                           videoQuality === opt.id
                             ? 'bg-[#25F4EE] text-black'
                             : 'bg-neutral-950 text-neutral-300 hover:bg-neutral-800'
@@ -3975,9 +3981,9 @@ export function HomeFeedView({
               <div className="grid grid-cols-3 gap-1.5">
                 {creatorVideos.map((cv) => {
                   const thumb =
-                    cv.thumbnailUrl ||
-                    buildAdaptiveMediaUrl(cv.imageUrl, 'low') ||
-                    buildAdaptiveMediaUrl(cv.videoUrl, 'low', { poster: true });
+                    buildAdaptiveMediaUrl(cv.thumbnailUrl, '240p') ||
+                    buildAdaptiveMediaUrl(cv.imageUrl, '240p') ||
+                    buildAdaptiveMediaUrl(cv.videoUrl, '240p', { poster: true });
                   return (
                     <button
                       key={cv.id}

@@ -57,13 +57,27 @@ export default defineConfig(() => {
           navigateFallbackDenylist: [/^\/api\//, /^\/auth\//, /^\/ws/],
           runtimeCaching: [
             {
-              urlPattern: /\/api\/media\/.*\.(?:jpg|jpeg|png|webp|gif)(?:\?.*)?$/i,
+              urlPattern: /\/api\/media\/.*(?:\.(?:jpg|jpeg|png|webp|gif)(?:\?.*)?|\?.*poster=1.*)$/i,
               handler: 'CacheFirst',
               options: {
                 cacheName: 'nexora-media-images',
                 expiration: {
-                  maxEntries: 80,
-                  maxAgeSeconds: 60 * 60 * 24 * 14,
+                  maxEntries: 120,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: /\/assets\/images\/.*\.(?:jpg|jpeg|png|webp|gif|svg)$/i,
+              handler: 'CacheFirst',
+              options: {
+                cacheName: 'nexora-static-images',
+                expiration: {
+                  maxEntries: 60,
+                  maxAgeSeconds: 60 * 60 * 24 * 30,
                 },
                 cacheableResponse: {
                   statuses: [0, 200],

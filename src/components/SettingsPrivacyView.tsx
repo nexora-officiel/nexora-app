@@ -124,7 +124,9 @@ export function SettingsPrivacyView({
   const [cacheStatus, setCacheStatus] = useState<string>('Calcul...');
   const [videoCacheMetrics, setVideoCacheMetrics] = useState<VideoCacheMetrics>({
     cachedEntries: 0,
+    imageEntries: 0,
     cacheSizeBytes: 0,
+    bytesDownloadedSession: 0,
     bytesSavedEstimate: 0,
     cacheHits: 0,
   });
@@ -211,7 +213,9 @@ export function SettingsPrivacyView({
       }
       setVideoCacheMetrics({
         cachedEntries: 0,
+        imageEntries: 0,
         cacheSizeBytes: 0,
+        bytesDownloadedSession: 0,
         bytesSavedEstimate: 0,
         cacheHits: 0,
       });
@@ -586,43 +590,110 @@ export function SettingsPrivacyView({
               />
             </div>
 
-            <div className="px-4 py-3.5 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3 min-w-0">
-                <Wifi className="w-4 h-4 text-neutral-700 shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-sm font-semibold">Qualité vidéo adaptative</div>
-                  <div className="text-xs text-neutral-500">
-                    Actuelle :{' '}
-                    {networkProfile?.resolvedQuality === 'low'
-                      ? 'Éco 360p'
-                      : networkProfile?.resolvedQuality === 'medium'
-                        ? 'Standard 480p'
-                        : 'HD 720p'}
-                    {networkProfile?.effectiveType && networkProfile.effectiveType !== 'unknown'
-                      ? ` · Réseau ${networkProfile.effectiveType.toUpperCase()}`
-                      : ''}
-                    {networkProfile?.rttMs !== null && networkProfile?.rttMs !== undefined
-                      ? ` · ${networkProfile.rttMs} ms`
-                      : ''}
+            <div className="px-4 py-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-3 min-w-0">
+                  <Wifi className="w-4 h-4 text-neutral-700 shrink-0" />
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold">Qualité vidéo et données</div>
+                    <div className="text-xs text-neutral-500">
+                      Actuelle :{' '}
+                      <span className="font-semibold text-neutral-900">
+                        {networkProfile?.resolvedQuality || '480p'}
+                      </span>
+                      {networkProfile?.effectiveType && networkProfile.effectiveType !== 'unknown'
+                        ? ` · Réseau ${networkProfile.effectiveType.toUpperCase()}`
+                        : ''}
+                      {networkProfile?.rttMs !== null && networkProfile?.rttMs !== undefined
+                        ? ` · ${networkProfile.rttMs} ms`
+                        : ''}
+                    </div>
                   </div>
                 </div>
+                {networkProfile?.cdnEnabled && (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-[10.5px] font-bold shrink-0">
+                    CDN actif
+                  </span>
+                )}
               </div>
-              <select
-                value={settings.videoQuality}
-                onChange={(e) => {
-                  onUpdateSettings({
-                    videoQuality: e.target.value as VideoQualityMode,
-                  });
-                  showToast('Qualité vidéo mise à jour.');
-                }}
-                aria-label="Qualité vidéo"
-                className="h-9 px-2.5 rounded-xl bg-neutral-100 border border-neutral-200 text-xs font-semibold text-neutral-900 cursor-pointer shrink-0"
-              >
-                <option value="auto">Automatique</option>
-                <option value="high">Haute (HD)</option>
-                <option value="medium">Standard (480p)</option>
-                <option value="low">Éco (360p)</option>
-              </select>
+
+              {/* 4 modes principaux : Automatique, Basse, Moyenne, Élevée */}
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                {(
+                  [
+                    { id: 'auto', label: 'Qualité automatique', sub: 'Adaptée au réseau' },
+                    { id: 'low', label: 'Qualité basse', sub: '144p–240p · Éco' },
+                    { id: 'medium', label: 'Qualité moyenne', sub: '480p · Équilibrée' },
+                    { id: 'high', label: 'Qualité élevée', sub: '720p–1080p · HD' },
+                  ] as const
+                ).map((preset) => {
+                  const isActive = settings.videoQuality === preset.id;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        onUpdateSettings({ videoQuality: preset.id as VideoQualityMode });
+                        showToast(`${preset.label} activée.`);
+                      }}
+                      className={`px-2.5 py-2 rounded-xl border text-left transition-colors cursor-pointer ${
+                        isActive
+                          ? 'bg-neutral-950 border-neutral-950 text-white'
+                          : 'bg-neutral-50 border-neutral-200 text-neutral-900 hover:bg-neutral-100'
+                      }`}
+                    >
+                      <div className="text-[11.5px] font-bold leading-tight">{preset.label}</div>
+                      <div className={`text-[10px] mt-0.5 ${isActive ? 'text-neutral-300' : 'text-neutral-500'}`}>
+                        {preset.sub}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Sélection précise des 6 paliers : 144p, 240p, 360p, 480p, 720p, 1080p */}
+              <div className="space-y-1.5">
+                <div className="text-[11px] font-semibold text-neutral-500">
+                  Résolution manuelle précise
+                </div>
+                <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
+                  {(
+                    [
+                      { id: '144p', mb: '0,7 Mo/m' },
+                      { id: '240p', mb: '1,3 Mo/m' },
+                      { id: '360p', mb: '2,4 Mo/m' },
+                      { id: '480p', mb: '4,2 Mo/m' },
+                      { id: '720p', mb: '8,7 Mo/m' },
+                      { id: '1080p', mb: '16,8 Mo/m' },
+                    ] as const
+                  ).map((tier) => {
+                    const isExact = settings.videoQuality === tier.id;
+                    const isResolved = networkProfile?.resolvedQuality === tier.id;
+                    return (
+                      <button
+                        key={tier.id}
+                        type="button"
+                        onClick={() => {
+                          onUpdateSettings({ videoQuality: tier.id });
+                          showToast(`Résolution fixée à ${tier.id}.`);
+                        }}
+                        className={`py-1.5 px-1 rounded-xl border text-center cursor-pointer transition-colors ${
+                          isExact
+                            ? 'bg-[#FE2C55] border-[#FE2C55] text-white'
+                            : isResolved
+                              ? 'bg-[#25F4EE]/15 border-[#25F4EE] text-neutral-950'
+                              : 'bg-white border-neutral-200 text-neutral-800 hover:bg-neutral-50'
+                        }`}
+                      >
+                        <div className="text-xs font-bold font-mono-num">{tier.id}</div>
+                        <div className={`text-[9.5px] tabular-nums ${isExact ? 'text-white/90' : 'text-neutral-500'}`}>
+                          {tier.mb}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
             </div>
 
             <div className="px-4 py-3.5 flex items-center justify-between gap-3">
@@ -750,7 +821,12 @@ export function SettingsPrivacyView({
                 <div className="min-w-0">
                   <div className="text-sm font-semibold">Mise en cache vidéo intelligente</div>
                   <div className="text-xs text-neutral-500 tabular-nums">
-                    {videoCacheMetrics.cachedEntries} vidéo(s) en cache ·{' '}
+                    {videoCacheMetrics.cachedEntries} vidéo(s) ·{' '}
+                    {videoCacheMetrics.imageEntries} image(s) en cache ·{' '}
+                    {(videoCacheMetrics.bytesDownloadedSession / (1024 * 1024))
+                      .toFixed(1)
+                      .replace('.', ',')}{' '}
+                    Mo utilisés ·{' '}
                     {(videoCacheMetrics.bytesSavedEstimate / (1024 * 1024))
                       .toFixed(1)
                       .replace('.', ',')}{' '}

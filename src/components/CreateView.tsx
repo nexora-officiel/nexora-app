@@ -1297,9 +1297,12 @@ export function CreateView({
   const handlePublishClick = async () => {
     if (uploadingMedia || publishing) return;
     if (!isAuthenticated && !getAuthToken()) {
-      showStatus('Veuillez vous connecter avant de publier.', 'error');
-      onRequireAuth();
-      return;
+      const check = await ensureActiveSession(true);
+      if (!check.authenticated && !check.networkError) {
+        showStatus('Veuillez vous connecter avant de publier.', 'error');
+        onRequireAuth();
+        return;
+      }
     }
 
     if (mode === 'LIVE') {
@@ -1504,12 +1507,23 @@ export function CreateView({
       quality: 0.9,
     });
     if (!cropped) return null;
-    const uploadRes = await uploadMediaWithProgress(
+    let uploadRes = await uploadMediaWithProgress(
       cropped.blob,
       'image/jpeg',
       undefined,
       { bucket: 'thumbnails' }
     ).catch(() => null);
+    if (uploadRes?.status === 401) {
+      const refreshed = await ensureActiveSession(true);
+      if (refreshed.authenticated) {
+        uploadRes = await uploadMediaWithProgress(
+          cropped.blob,
+          'image/jpeg',
+          undefined,
+          { bucket: 'thumbnails' }
+        ).catch(() => null);
+      }
+    }
     if (uploadRes?.ok && uploadRes.data?.url) {
       setUploadedImage(uploadRes.data.url);
       setThumbnailUrl(uploadRes.data.url);
@@ -1528,9 +1542,12 @@ export function CreateView({
   const handleQuickPublishStory = async () => {
     if (uploadingMedia || publishing) return;
     if (!isAuthenticated && !getAuthToken()) {
-      showStatus('Connectez-vous pour publier votre Story.', 'error');
-      onRequireAuth();
-      return;
+      const check = await ensureActiveSession(true);
+      if (!check.authenticated && !check.networkError) {
+        showStatus('Connectez-vous pour publier votre Story.', 'error');
+        onRequireAuth();
+        return;
+      }
     }
     if (!uploadedVideoUrl && !uploadedImage && !textOverlay.trim()) {
       showStatus('Ajoutez une photo, une vidéo ou un texte pour votre Story.', 'error');
@@ -1596,25 +1613,34 @@ export function CreateView({
   };
 
   const handleLaunchRealLive = (config?: LiveLaunchConfig) => {
+    const startNow = () => {
+      stopCamera();
+      if (config) {
+        onStartLive(config);
+        return;
+      }
+      const modeDef = getLiveModeDef(liveMode);
+      onStartLive({
+        title: liveTitle.trim() || description.trim() || modeDef.defaultTitle,
+        liveMode,
+        gameCategory: liveMode === 'gaming' ? liveGameCategory : undefined,
+        goalUsd: liveGoalUsd > 0 ? liveGoalUsd : undefined,
+        goalLabel: liveGoalUsd > 0 ? liveGoalLabel.trim() || 'Objectif de la communauté' : undefined,
+        quality: liveQuality,
+      });
+    };
     if (!isAuthenticated && !getAuthToken()) {
-      showStatus('Connectez-vous pour démarrer un LIVE en direct.', 'error');
-      onRequireAuth();
+      void ensureActiveSession(true).then((check) => {
+        if (!check.authenticated && !check.networkError) {
+          showStatus('Connectez-vous pour démarrer un LIVE en direct.', 'error');
+          onRequireAuth();
+          return;
+        }
+        startNow();
+      });
       return;
     }
-    stopCamera();
-    if (config) {
-      onStartLive(config);
-      return;
-    }
-    const modeDef = getLiveModeDef(liveMode);
-    onStartLive({
-      title: liveTitle.trim() || description.trim() || modeDef.defaultTitle,
-      liveMode,
-      gameCategory: liveMode === 'gaming' ? liveGameCategory : undefined,
-      goalUsd: liveGoalUsd > 0 ? liveGoalUsd : undefined,
-      goalLabel: liveGoalUsd > 0 ? liveGoalLabel.trim() || 'Objectif de la communauté' : undefined,
-      quality: liveQuality,
-    });
+    startNow();
   };
 
   const handleSaveDraftClick = () => {

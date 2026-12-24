@@ -220,7 +220,9 @@ export function ProfileView({
     } catch {
       setCacheMetrics({
         cachedEntries: 0,
+        imageEntries: 0,
         cacheSizeBytes: 0,
+        bytesDownloadedSession: 0,
         bytesSavedEstimate: 0,
         cacheHits: 0,
       });
@@ -777,7 +779,7 @@ export function ProfileView({
                     >
                       {vid.imageUrl ? (
                         <img
-                          src={buildAdaptiveMediaUrl(vid.imageUrl, 'low') || vid.imageUrl}
+                          src={buildAdaptiveMediaUrl(vid.imageUrl, '240p') || vid.imageUrl}
                           alt={vid.description}
                           loading="lazy"
                           referrerPolicy="no-referrer"
@@ -785,8 +787,8 @@ export function ProfileView({
                         />
                       ) : videoSrc ? (
                         <video
-                          src={buildAdaptiveMediaUrl(videoSrc, 'low') || videoSrc}
-                          poster={buildAdaptiveMediaUrl(videoSrc, 'low', { poster: true })}
+                          src={buildAdaptiveMediaUrl(videoSrc, '240p') || videoSrc}
+                          poster={buildAdaptiveMediaUrl(videoSrc, '240p', { poster: true })}
                           muted
                           preload="none"
                           playsInline
@@ -889,7 +891,7 @@ export function ProfileView({
                   >
                     {vid.imageUrl ? (
                       <img
-                        src={buildAdaptiveMediaUrl(vid.imageUrl, 'low') || vid.imageUrl}
+                        src={buildAdaptiveMediaUrl(vid.imageUrl, '240p') || vid.imageUrl}
                         alt={vid.description}
                         loading="lazy"
                         decoding="async"
@@ -898,8 +900,8 @@ export function ProfileView({
                       />
                     ) : videoSrc ? (
                       <video
-                        src={buildAdaptiveMediaUrl(videoSrc, 'low') || videoSrc}
-                        poster={buildAdaptiveMediaUrl(videoSrc, 'low', { poster: true })}
+                        src={buildAdaptiveMediaUrl(videoSrc, '240p') || videoSrc}
+                        poster={buildAdaptiveMediaUrl(videoSrc, '240p', { poster: true })}
                         muted
                         preload="none"
                         playsInline
@@ -1748,7 +1750,9 @@ export function ProfileView({
                   await clearSmartVideoCache();
                   setCacheMetrics({
                     cachedEntries: 0,
+                    imageEntries: 0,
                     cacheSizeBytes: 0,
+                    bytesDownloadedSession: 0,
                     bytesSavedEstimate: 0,
                     cacheHits: 0,
                   });

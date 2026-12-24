@@ -6,6 +6,7 @@ import type {
   ResolvedVideoQuality,
   VideoQualityMode,
 } from '../types/nexora';
+import { setMediaCdnBaseUrl } from '../utils/videoEngine';
 
 interface NavigatorConnectionLike extends EventTarget {
   effectiveType?: 'slow-2g' | '2g' | '3g' | '4g';
@@ -34,6 +35,32 @@ const WEST_AFRICA_COUNTRIES = new Set<EligibleCountryCode>([
   'GH',
   'NG',
 ]);
+
+const PRELOAD_BYTES_BY_TIER: Record<ResolvedVideoQuality, number> = {
+  '144p': 64 * 1024,
+  '240p': 96 * 1024,
+  '360p': 160 * 1024,
+  '480p': 256 * 1024,
+  '720p': 384 * 1024,
+  '1080p': 512 * 1024,
+};
+
+export function stepDownVideoQuality(q: ResolvedVideoQuality): ResolvedVideoQuality {
+  switch (q) {
+    case '1080p':
+      return '720p';
+    case '720p':
+      return '480p';
+    case '480p':
+      return '360p';
+    case '360p':
+      return '240p';
+    case '240p':
+    case '144p':
+    default:
+      return '144p';
+  }
+}
 
 export function useNetworkProfile(options: {
   videoQuality: VideoQualityMode;
@@ -71,6 +98,9 @@ export function useNetworkProfile(options: {
   });
   const [measuredRttMs, setMeasuredRttMs] = useState<number | null>(null);
   const [stallDemotionUntil, setStallDemotionUntil] = useState<number>(0);
+  const [cdnInfo, setCdnInfo] = useState<{ enabled: boolean; baseUrl?: string }>({
+    enabled: false,
+  });
 
   const measureLatency = useCallback(async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) return;
@@ -85,6 +115,21 @@ export function useNetworkProfile(options: {
       if (res.ok) {
         const elapsed = Math.round(performance.now() - start);
         setMeasuredRttMs(elapsed);
+        try {
+          const data = (await res.json()) as {
+            cdnEnabled?: boolean;
+            cdnBaseUrl?: string;
+          };
+          if (data.cdnBaseUrl) {
+            setMediaCdnBaseUrl(data.cdnBaseUrl);
+            setCdnInfo({ enabled: true, baseUrl: data.cdnBaseUrl });
+          } else {
+            setMediaCdnBaseUrl('');
+            setCdnInfo({ enabled: false });
+          }
+        } catch {
+          // Non-fatal metadata parse
+        }
       }
     } catch {
       setMeasuredRttMs((prev) => (prev !== null ? Math.max(prev, 850) : 850));
@@ -117,9 +162,10 @@ export function useNetworkProfile(options: {
     conn?.addEventListener?.('change', syncConn);
 
     void measureLatency();
+    // Poll infrequently (3 min) only while visible to avoid unnecessary server requests
     const timer = window.setInterval(() => {
       void measureLatency();
-    }, 120_000);
+    }, 180_000);
 
     return () => {
       window.removeEventListener('online', onOnline);
@@ -140,7 +186,12 @@ export function useNetworkProfile(options: {
       connSnapshot.effectiveType === '2g' ||
       connSnapshot.effectiveType === '3g' ||
       (connSnapshot.downlinkMbps !== null && connSnapshot.downlinkMbps < 2.2) ||
-      (effectiveRtt !== null && effectiveRtt >= 320);
+      (effectiveRtt !== null && effectiveRtt >= 300);
+
+    const isVerySlowNet =
+      connSnapshot.effectiveType === 'slow-2g' ||
+      (connSnapshot.downlinkMbps !== null && connSnapshot.downlinkMbps < 0.45) ||
+      (effectiveRtt !== null && effectiveRtt >= 650);
 
     const isWestAfricaSlowHeuristic =
       WEST_AFRICA_COUNTRIES.has(countryCode) &&
@@ -148,33 +199,60 @@ export function useNetworkProfile(options: {
         (connSnapshot.downlinkMbps !== null && connSnapshot.downlinkMbps < 3.5));
 
     const stallDemoted = Date.now() < stallDemotionUntil;
-
     const isUnknownNetwork =
       connSnapshot.effectiveType === 'unknown' && connSnapshot.downlinkMbps === null;
 
-    let resolvedQuality: ResolvedVideoQuality = isUnknownNetwork ? 'medium' : 'high';
+    let resolvedQuality: ResolvedVideoQuality = isUnknownNetwork ? '480p' : '720p';
+
     if (dataSaver || lowBandwidthMode || connSnapshot.saveData) {
-      resolvedQuality = 'low';
-    } else if (videoQuality !== 'auto') {
+      resolvedQuality = isVerySlowNet || connSnapshot.effectiveType === '2g' ? '144p' : '240p';
+    } else if (
+      videoQuality === '144p' ||
+      videoQuality === '240p' ||
+      videoQuality === '360p' ||
+      videoQuality === '480p' ||
+      videoQuality === '720p' ||
+      videoQuality === '1080p'
+    ) {
       resolvedQuality = videoQuality;
-    } else if (
-      connSnapshot.effectiveType === 'slow-2g' ||
-      connSnapshot.effectiveType === '2g' ||
-      (connSnapshot.downlinkMbps !== null && connSnapshot.downlinkMbps < 1.5) ||
-      (effectiveRtt !== null && effectiveRtt >= 450)
-    ) {
-      resolvedQuality = 'low';
-    } else if (isSlowNet || isWestAfricaSlowHeuristic || stallDemoted) {
-      resolvedQuality = 'medium';
-    } else if (
-      connSnapshot.downlinkMbps !== null &&
-      connSnapshot.downlinkMbps < 5
-    ) {
-      resolvedQuality = 'medium';
+    } else if (videoQuality === 'low') {
+      resolvedQuality = isVerySlowNet ? '144p' : '240p';
+    } else if (videoQuality === 'medium') {
+      resolvedQuality = '480p';
+    } else if (videoQuality === 'high') {
+      resolvedQuality = '720p';
+    } else {
+      // Automatic adaptive quality across all 6 tiers (144p -> 1080p)
+      if (isVerySlowNet) {
+        resolvedQuality = '144p';
+      } else if (
+        connSnapshot.effectiveType === '2g' ||
+        (connSnapshot.downlinkMbps !== null && connSnapshot.downlinkMbps < 0.9) ||
+        (effectiveRtt !== null && effectiveRtt >= 480)
+      ) {
+        resolvedQuality = '240p';
+      } else if (
+        connSnapshot.effectiveType === '3g' ||
+        (connSnapshot.downlinkMbps !== null && connSnapshot.downlinkMbps < 1.8) ||
+        (effectiveRtt !== null && effectiveRtt >= 320)
+      ) {
+        resolvedQuality = '360p';
+      } else if (
+        isWestAfricaSlowHeuristic ||
+        (connSnapshot.downlinkMbps !== null && connSnapshot.downlinkMbps < 3.5) ||
+        (effectiveRtt !== null && effectiveRtt >= 180) ||
+        isUnknownNetwork
+      ) {
+        resolvedQuality = '480p';
+      } else if (connSnapshot.downlinkMbps !== null && connSnapshot.downlinkMbps >= 8 && (effectiveRtt === null || effectiveRtt < 110)) {
+        resolvedQuality = '1080p';
+      } else {
+        resolvedQuality = '720p';
+      }
     }
 
-    if (stallDemoted && videoQuality === 'auto' && resolvedQuality === 'medium' && isSlowNet) {
-      resolvedQuality = 'low';
+    if (stallDemoted && videoQuality === 'auto') {
+      resolvedQuality = stepDownVideoQuality(resolvedQuality);
     }
 
     let preloadDepth: NetworkProfileState['preloadDepth'] = 'full_prefetch';
@@ -185,7 +263,8 @@ export function useNetworkProfile(options: {
       dataSaver ||
       connSnapshot.saveData ||
       connSnapshot.effectiveType === 'slow-2g' ||
-      connSnapshot.effectiveType === '2g'
+      connSnapshot.effectiveType === '2g' ||
+      resolvedQuality === '144p'
     ) {
       preloadDepth = 'poster_only';
     } else if (
@@ -197,11 +276,14 @@ export function useNetworkProfile(options: {
     ) {
       preloadDepth = 'poster_only';
     } else if (
-      resolvedQuality === 'low' ||
-      resolvedQuality === 'medium' ||
+      resolvedQuality === '240p' ||
+      resolvedQuality === '360p' ||
+      resolvedQuality === '480p' ||
+      resolvedQuality === '720p' ||
       isSlowNet ||
       isUnknownNetwork
     ) {
+      // Never eagerly download full next video on normal mobile networks — grab only initial progressive chunk
       preloadDepth = 'initial_chunk';
     }
 
@@ -215,6 +297,9 @@ export function useNetworkProfile(options: {
       isSlowConnection: isSlowNet || isWestAfricaSlowHeuristic || lowBandwidthMode,
       shouldPreloadNext: preloadDepth !== 'none',
       preloadDepth,
+      preloadBytesLimit: PRELOAD_BYTES_BY_TIER[resolvedQuality],
+      cdnEnabled: cdnInfo.enabled,
+      cdnBaseUrl: cdnInfo.baseUrl,
     };
   }, [
     isOnline,
@@ -226,6 +311,7 @@ export function useNetworkProfile(options: {
     videoQuality,
     preloadMode,
     countryCode,
+    cdnInfo,
   ]);
 
   return {
