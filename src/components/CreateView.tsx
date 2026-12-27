@@ -21,6 +21,7 @@ import {
   Globe,
   Grid3X3,
   Hash,
+  Home,
   Image as ImageIcon,
   LayoutGrid,
   LayoutTemplate,
@@ -35,7 +36,6 @@ import {
   Play,
   Plus,
   PlusSquare,
-  Radio,
   RectangleVertical,
   RefreshCw,
   Scissors,
@@ -43,6 +43,7 @@ import {
   Send,
   Settings,
   Share2,
+  Shield,
   SlidersHorizontal,
   Smile,
   Sparkles,
@@ -50,6 +51,7 @@ import {
   SunMedium,
   Target,
   Timer,
+  BadgeDollarSign,
   Upload,
   UserRound,
   Users,
@@ -82,6 +84,7 @@ import {
   VerticalCropState,
 } from '../utils/mediaFit';
 import { useBackHandler } from '../utils/backNavigation';
+import { TTDraftStackIcon, TTPublishArrowIcon } from './TikTokIcons';
 import { COVER_STYLES, StudioCoverPicker } from './StudioCoverPicker';
 import {
   buildGradingCss,
@@ -266,6 +269,8 @@ export function CreateView({
   const [liveGoalUsd, setLiveGoalUsd] = useState<number>(0);
   const [liveGoalLabel, setLiveGoalLabel] = useState<string>('Objectif de la communauté');
   const [liveQuality, setLiveQuality] = useState<'720p' | '1080p'>('720p');
+  const [liveGoalTrigger, setLiveGoalTrigger] = useState<number>(0);
+  const [liveSafetyTipOpen, setLiveSafetyTipOpen] = useState<boolean>(false);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
   const [selectedFilterId, setSelectedFilterId] = useState('none');
   const [filterIntensity, setFilterIntensity] = useState<number>(90);
@@ -2948,13 +2953,14 @@ export function CreateView({
                       onToggleEffects={() => setEffectsTrayOpen((v) => !v)}
                       activeStream={streamRef.current}
                       onLaunch={(cfg) => handleLaunchRealLive(cfg)}
+                      externalGoalTrigger={liveGoalTrigger}
                     />
                   </div>
                 )}
               </div>
             )}
 
-            {/* Floating Top Header: [X]   [♪ Ajouter un son]   [Right icon-only vertical column] */}
+            {/* Floating Top Header: [X]   [♪ Ajouter un son / $ Revenus évolutifs]   [Right controls] */}
             <header className="absolute top-0 inset-x-0 z-30 pt-[max(0.875rem,env(safe-area-inset-top))] px-4 flex items-start justify-between pointer-events-none">
               <button
                 type="button"
@@ -2969,10 +2975,17 @@ export function CreateView({
               </button>
 
               {mode === 'LIVE' ? (
-                <span className="mt-1 h-8 px-3.5 rounded-full bg-black/50 backdrop-blur-md border border-white/10 text-xs font-semibold text-white inline-flex items-center gap-1.5">
-                  <span className="w-2 h-2 rounded-full bg-[#FE2C55] animate-pulse" />
-                  <span>{getLiveModeDef(liveMode).shortLabel}</span>
-                </span>
+                <button
+                  type="button"
+                  onClick={() => setLiveGoalTrigger((n) => n + 1)}
+                  className="pointer-events-auto mt-0.5 h-9 px-3.5 rounded-full bg-black/38 hover:bg-black/55 backdrop-blur-md text-[13px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-transform shadow-sm"
+                >
+                  <BadgeDollarSign className="w-4 h-4 text-white shrink-0" strokeWidth={2.2} />
+                  <span className="truncate max-w-[155px]">
+                    {liveGoalUsd > 0 ? `Objectif $${liveGoalUsd}` : 'Revenus évolutifs'}
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-white/75 shrink-0" strokeWidth={2.4} />
+                </button>
               ) : mode !== 'CRÉER' && !isRecording ? (
                 <button
                   type="button"
@@ -2988,8 +3001,32 @@ export function CreateView({
                 <div />
               )}
 
-              {/* Top-Right Clean Icon-Only Column matching TikTok screenshots (hidden in CRÉER and LIVE modes) */}
-              {mode !== 'CRÉER' && mode !== 'LIVE' ? (
+              {/* Top-Right: LIVE circular Shield + Home buttons matching Screenshot 1, or Camera column */}
+              {mode === 'LIVE' ? (
+                <div className="pointer-events-auto flex items-center gap-2 mt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setLiveSafetyTipOpen((v) => !v)}
+                    aria-label="Règles de sécurité LIVE"
+                    className={`w-9 h-9 rounded-full backdrop-blur-md flex items-center justify-center text-white cursor-pointer active:scale-90 transition-transform ${
+                      liveSafetyTipOpen ? 'bg-[#20D5EC]/40' : 'bg-black/38 hover:bg-black/55'
+                    }`}
+                  >
+                    <Shield className="w-[18px] h-[18px]" strokeWidth={2} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      stopCamera();
+                      onClose();
+                    }}
+                    aria-label="Retour à l'accueil"
+                    className="w-9 h-9 rounded-full bg-black/38 hover:bg-black/55 backdrop-blur-md flex items-center justify-center text-white cursor-pointer active:scale-90 transition-transform"
+                  >
+                    <Home className="w-[18px] h-[18px]" strokeWidth={2} />
+                  </button>
+                </div>
+              ) : mode !== 'CRÉER' ? (
                 <div className="pointer-events-auto flex flex-col items-center gap-4 pt-0.5 max-h-[68vh] overflow-y-auto no-scrollbar">
                   <button
                     type="button"
@@ -3207,6 +3244,26 @@ export function CreateView({
                 <div className="w-9" />
               )}
             </header>
+
+            {mode === 'LIVE' && liveSafetyTipOpen && (
+              <div className="absolute top-[calc(max(0.875rem,env(safe-area-inset-top))+48px)] inset-x-4 max-w-md mx-auto z-30 rounded-2xl bg-black/75 backdrop-blur-xl border border-white/15 px-4 py-3 text-white shadow-2xl flex items-start gap-3">
+                <Shield className="w-4 h-4 text-[#25F4EE] shrink-0 mt-0.5" />
+                <div className="flex-1 min-w-0 text-[12px] leading-relaxed">
+                  <p className="font-bold text-white">Règles du LIVE NEXORA</p>
+                  <p className="text-white/75 mt-0.5">
+                    Reste respectueux, ne partage pas de données personnelles et respecte la communauté pendant ton direct.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setLiveSafetyTipOpen(false)}
+                  aria-label="Fermer les règles"
+                  className="w-6 h-6 rounded-full bg-white/10 flex items-center justify-center shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
 
             {/* Floating Bottom Controls over Live Camera — EXACT match to both screenshots:
                 Mode Strip [10 min  60 s  15 s  PHOTO  TEXTE] + Shutter Row (normal OR effect-centered!) */}
@@ -4394,10 +4451,10 @@ export function CreateView({
                 <button
                   type="button"
                   onClick={handleSaveDraftClick}
-                  className="h-12 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-neutral-950 text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
+                  className="h-12 rounded-xl bg-white hover:bg-neutral-50 border border-neutral-200 text-neutral-950 text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
                 >
-                  <FileArchive className="w-4 h-4" />
-                  <span>Brouillon</span>
+                  <TTDraftStackIcon className="w-[18px] h-[18px]" />
+                  <span>Brouillons</span>
                 </button>
               )}
 
@@ -4405,12 +4462,12 @@ export function CreateView({
                 type="button"
                 disabled={uploadingMedia || publishing}
                 onClick={() => void handlePublishClick()}
-                className="h-12 rounded-xl bg-[#FE2C55] hover:bg-[#e8244b] disabled:opacity-50 text-white text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
+                className="h-12 rounded-xl bg-[#FE2C55] hover:bg-[#e8244b] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors shadow-xs"
               >
                 {publishing || uploadingMedia ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
-                  <ArrowUpCircle className="w-4 h-4" />
+                  <TTPublishArrowIcon className="w-[18px] h-[18px]" />
                 )}
                 <span>
                   {uploadingMedia

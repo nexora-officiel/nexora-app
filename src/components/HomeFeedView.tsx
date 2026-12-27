@@ -15,7 +15,6 @@ import {
   Eye,
   EyeOff,
   Flag,
-  Forward,
   Gamepad2,
   Gauge,
   Gift,
@@ -27,7 +26,6 @@ import {
   Pause,
   Play,
   Plus,
-  Radio,
   Repeat2,
   Search,
   Send,
@@ -65,6 +63,14 @@ import {
 } from '../utils/videoEngine';
 import { useBackHandler } from '../utils/backNavigation';
 import { shouldUseContainFit } from '../utils/mediaFit';
+import { apiFetch } from '../utils/apiClient';
+import {
+  TTFeedBookmarkIcon,
+  TTFeedCommentIcon,
+  TTFeedHeartIcon,
+  TTFeedShareIcon,
+  TTLiveTvIcon,
+} from './TikTokIcons';
 
 interface HomeFeedViewProps {
   videos: VideoPost[];
@@ -89,7 +95,12 @@ interface HomeFeedViewProps {
   onStartChatWithPerson?: (person: CreatorDirectoryItem) => void;
   onSendVideoToFriend?: (video: VideoPost, person: CreatorDirectoryItem) => Promise<void> | void;
   onStartDuetOrCollab?: (video: VideoPost, kind: 'duo' | 'collage') => void;
-  onAddComment: (videoId: string, text: string) => void;
+  onAddComment: (
+    videoId: string,
+    text: string,
+    parentId?: string,
+    replyToHandle?: string
+  ) => void;
   onDeleteComment: (videoId: string, commentId: string) => void;
   onLikeComment?: (videoId: string, commentId: string) => void;
   onEditVideo: (videoId: string, description: string, musicTitle: string) => Promise<void> | void;
@@ -231,6 +242,10 @@ export function HomeFeedView({
     null
   );
   const [commentInput, setCommentInput] = useState('');
+  const [replyTarget, setReplyTarget] = useState<{
+    parentId: string;
+    handle: string;
+  } | null>(null);
   const [pausedIds, setPausedIds] = useState<Record<string, boolean>>({});
   const [mutedVideos, setMutedVideos] = useState(false);
   const [gridFullscreen, setGridFullscreen] = useState(false);
@@ -948,8 +963,14 @@ export function HomeFeedView({
   const submitComment = (e: React.FormEvent, targetVideoId: string) => {
     e.preventDefault();
     if (!commentInput.trim()) return;
-    onAddComment(targetVideoId, commentInput.trim());
+    onAddComment(
+      targetVideoId,
+      commentInput.trim(),
+      replyTarget?.parentId,
+      replyTarget?.handle
+    );
     setCommentInput('');
+    setReplyTarget(null);
   };
 
   return (
@@ -1010,7 +1031,7 @@ export function HomeFeedView({
               </>
             ) : (
               <>
-                {/* Left TikTok-style LIVE Icon */}
+                {/* Left TikTok-style TV-with-antennas LIVE Icon */}
                 <button
                   type="button"
                   onClick={() => {
@@ -1025,20 +1046,10 @@ export function HomeFeedView({
                       ? 'text-[#FE2C55]'
                       : isGridMode
                         ? 'text-neutral-950'
-                        : 'text-white'
+                        : 'text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)]'
                   }`}
                 >
-                  <span
-                    className={`px-1.5 py-[3px] rounded-[5px] border-[1.75px] text-[9.5px] font-extrabold leading-none tracking-tight ${
-                      activeFeedTab === 'LIVE'
-                        ? 'border-[#FE2C55] bg-[#FE2C55]/15 text-[#FE2C55]'
-                        : isGridMode
-                          ? 'border-neutral-950 text-neutral-950'
-                          : 'border-white/95 text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)]'
-                    }`}
-                  >
-                    LIVE
-                  </span>
+                  <TTLiveTvIcon className="w-[30px] h-[30px]" />
                   {liveRooms.length > 0 && (
                     <span className="absolute -top-0.5 -right-0.5 min-w-[16px] h-[16px] px-1 rounded-full bg-[#FE2C55] text-white text-[9px] font-bold flex items-center justify-center leading-none tabular-nums">
                       {liveRooms.length}
@@ -1543,7 +1554,7 @@ export function HomeFeedView({
                 <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-black/45 to-black/85" />
                 <div className="relative z-10 flex flex-col items-center space-y-5 max-w-xs">
                   <div className="w-16 h-16 rounded-full bg-white/10 backdrop-blur-md border border-white/15 flex items-center justify-center">
-                    <Radio className="w-7 h-7 text-[#FE2C55]" />
+                    <TTLiveTvIcon className="w-9 h-9 text-[#FE2C55]" />
                   </div>
                   <div className="space-y-1.5">
                     <h2 className="font-display font-bold text-2xl text-white tracking-tight">
@@ -1559,7 +1570,7 @@ export function HomeFeedView({
                       onClick={onStartLiveClick}
                       className="h-12 px-7 rounded-full bg-[#FE2C55] hover:bg-[#e8244b] text-white text-sm font-bold inline-flex items-center gap-2 shadow-lg shadow-[#FE2C55]/25 active:scale-[0.98] transition-transform cursor-pointer"
                     >
-                      <Radio className="w-4 h-4" />
+                      <TTLiveTvIcon className="w-5 h-5" />
                       <span>Passer en LIVE</span>
                     </button>
                   )}
@@ -1580,7 +1591,7 @@ export function HomeFeedView({
                     />
                   ) : (
                     <div className="absolute inset-0 bg-gradient-to-b from-neutral-900 via-black to-neutral-950 flex items-center justify-center">
-                      <Radio className="w-14 h-14 text-[#FE2C55]/60 animate-pulse" />
+                      <TTLiveTvIcon className="w-16 h-16 text-[#FE2C55]/70 animate-pulse" />
                     </div>
                   )}
                   <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-black/60" />
@@ -2314,7 +2325,7 @@ export function HomeFeedView({
                         }}
                         className="pointer-events-auto px-4 py-2 rounded-full bg-black/70 backdrop-blur-md border border-[#FE2C55]/80 text-white text-xs font-bold inline-flex items-center gap-2 shadow-xl cursor-pointer active:scale-95 transition-transform"
                       >
-                        <Radio className="w-4 h-4 text-[#FE2C55] animate-pulse" />
+                        <TTLiveTvIcon className="w-5 h-5 text-[#FE2C55] animate-pulse" />
                         <span>Appuie pour regarder le LIVE</span>
                       </button>
                     </div>
@@ -2452,14 +2463,12 @@ export function HomeFeedView({
                       onClick={() => onToggleLike(video.id)}
                       className="min-w-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-90 transition-transform"
                     >
-                      <Heart
-                        className={`w-8 h-8 drop-shadow-[0_1px_4px_rgba(0,0,0,0.65)] ${
-                          video.isLiked
-                            ? 'text-[#FE2C55] fill-[#FE2C55]'
-                            : 'text-white fill-white'
+                      <TTFeedHeartIcon
+                        className={`w-[34px] h-[34px] drop-shadow-[0_1px_4px_rgba(0,0,0,0.65)] ${
+                          video.isLiked ? 'text-[#FE2C55]' : 'text-white'
                         }`}
                       />
-                      <span className="text-[11px] font-semibold font-mono-num drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]">
+                      <span className="text-[11.5px] font-semibold font-mono-num drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]">
                         {formatCompactCount(video.likesCount)}
                       </span>
                     </button>
@@ -2470,27 +2479,25 @@ export function HomeFeedView({
                       onClick={() => setCommentDrawerVideoId(video.id)}
                       className="min-w-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-90 transition-transform"
                     >
-                      <MessageCircle className="w-8 h-8 text-white fill-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.65)]" />
-                      <span className="text-[11px] font-semibold font-mono-num drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]">
+                      <TTFeedCommentIcon className="w-[34px] h-[34px] text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.65)]" />
+                      <span className="text-[11.5px] font-semibold font-mono-num drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]">
                         {formatCompactCount(video.commentsCount)}
                       </span>
                     </button>
 
-                    {/* 4. Favoris (Étoile jaune quand enregistrée) */}
+                    {/* 4. Favoris (Ruban jaune quand enregistrée) */}
                     <button
                       type="button"
                       onClick={() => handleBookmarkClick(video)}
                       aria-label="Enregistrer en favoris"
                       className="min-w-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-90 transition-transform"
                     >
-                      <Star
-                        className={`w-8 h-8 drop-shadow-[0_1px_4px_rgba(0,0,0,0.65)] ${
-                          video.isBookmarked
-                            ? 'text-yellow-400 fill-yellow-400'
-                            : 'text-white fill-white'
+                      <TTFeedBookmarkIcon
+                        className={`w-[32px] h-[32px] drop-shadow-[0_1px_4px_rgba(0,0,0,0.65)] ${
+                          video.isBookmarked ? 'text-[#FACE15]' : 'text-white'
                         }`}
                       />
-                      <span className="text-[11px] font-semibold font-mono-num drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]">
+                      <span className="text-[11.5px] font-semibold font-mono-num drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]">
                         {formatCompactCount(video.bookmarksCount)}
                       </span>
                     </button>
@@ -2502,8 +2509,8 @@ export function HomeFeedView({
                       aria-label="Partager"
                       className="min-w-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-90 transition-transform"
                     >
-                      <Forward className="w-8 h-8 text-white fill-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.65)]" />
-                      <span className="text-[11px] font-semibold font-mono-num drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]">
+                      <TTFeedShareIcon className="w-[34px] h-[34px] text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.65)]" />
+                      <span className="text-[11.5px] font-semibold font-mono-num drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]">
                         {formatCompactCount(video.sharesCount)}
                       </span>
                     </button>
@@ -2545,7 +2552,7 @@ export function HomeFeedView({
                         onClick={onStartLiveClick}
                         className="mb-1 px-3 py-1.5 rounded-full bg-black/75 backdrop-blur-md border border-[#FE2C55]/70 text-white text-[11px] font-bold inline-flex items-center gap-1.5 shadow cursor-pointer active:scale-95 transition-transform"
                       >
-                        <Radio className="w-3.5 h-3.5 text-[#FE2C55]" />
+                        <TTLiveTvIcon className="w-4 h-4 text-[#FE2C55]" />
                         <span>Passe en LIVE - Agrandis ta communauté</span>
                       </button>
                     )}
@@ -3050,57 +3057,115 @@ export function HomeFeedView({
                   Aucun commentaire pour le moment. Lancez la discussion !
                 </p>
               ) : (
-                commentVideo.comments.map((c) => (
-                  <div key={c.id} className="space-y-1">
-                    <div className="flex items-center justify-between text-xs text-neutral-500">
-                      <span className="font-semibold text-neutral-900">
-                        {c.authorHandle}
-                      </span>
-                      <div className="flex items-center gap-2">
-                        <span>{c.timeAgo}</span>
-                        {canDeleteComment(commentVideo, c.authorHandle) && (
+                (() => {
+                  const topLevel = commentVideo.comments.filter((c) => !c.parentId);
+                  const repliesByParent = new Map<string, typeof commentVideo.comments>();
+                  for (const c of commentVideo.comments) {
+                    if (!c.parentId) continue;
+                    const arr = repliesByParent.get(c.parentId) || [];
+                    arr.push(c);
+                    repliesByParent.set(c.parentId, arr);
+                  }
+                  const renderCommentRow = (
+                    c: (typeof commentVideo.comments)[number],
+                    parentIdForReply: string,
+                    isReply = false
+                  ) => (
+                    <div
+                      key={c.id}
+                      className={
+                        isReply
+                          ? 'ml-6 pl-3 border-l-2 border-neutral-200 space-y-1 pt-1'
+                          : 'space-y-1'
+                      }
+                    >
+                      <div className="flex items-center justify-between text-xs text-neutral-500">
+                        <span className="font-semibold text-neutral-900">
+                          {c.authorHandle}
+                          {isReply && c.replyToHandle && (
+                            <span className="font-normal text-neutral-500">
+                              {' '}
+                              → {c.replyToHandle}
+                            </span>
+                          )}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <span>{c.timeAgo}</span>
+                          {canDeleteComment(commentVideo, c.authorHandle) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setConfirmDeleteComment({
+                                  videoId: commentVideo.id,
+                                  commentId: c.id,
+                                })
+                              }
+                              aria-label="Supprimer le commentaire"
+                              className="text-neutral-400 hover:text-[#FE2C55] cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <p className="text-sm text-neutral-800">{c.text}</p>
+                      <div className="flex items-center gap-3 text-xs text-neutral-500 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setReplyTarget({
+                              parentId: parentIdForReply,
+                              handle: c.authorHandle,
+                            });
+                            setCommentInput('');
+                          }}
+                          className="font-semibold hover:text-neutral-900 cursor-pointer"
+                        >
+                          Répondre
+                        </button>
+                        {onLikeComment && (
                           <button
                             type="button"
-                            onClick={() =>
-                              setConfirmDeleteComment({
-                                videoId: commentVideo.id,
-                                commentId: c.id,
-                              })
-                            }
-                            aria-label="Supprimer le commentaire"
-                            className="text-neutral-400 hover:text-[#FE2C55] cursor-pointer"
+                            onClick={() => onLikeComment(commentVideo.id, c.id)}
+                            className="inline-flex items-center gap-1 hover:text-[#FE2C55] cursor-pointer"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Heart className="w-3.5 h-3.5" />
+                            <span>{c.likes || 0}</span>
                           </button>
                         )}
                       </div>
                     </div>
-                    <p className="text-sm text-neutral-800">{c.text}</p>
-                    <div className="flex items-center gap-3 text-xs text-neutral-500 pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => setCommentInput(`${c.authorHandle} `)}
-                        className="font-semibold hover:text-neutral-900 cursor-pointer"
-                      >
-                        Répondre
-                      </button>
-                      {onLikeComment && (
-                        <button
-                          type="button"
-                          onClick={() => onLikeComment(commentVideo.id, c.id)}
-                          className="inline-flex items-center gap-1 hover:text-[#FE2C55] cursor-pointer"
-                        >
-                          <Heart className="w-3.5 h-3.5" />
-                          <span>{c.likes || 0}</span>
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))
+                  );
+
+                  return topLevel.map((c) => {
+                    const replies = (repliesByParent.get(c.id) || []).slice().reverse();
+                    return (
+                      <div key={c.id} className="space-y-2">
+                        {renderCommentRow(c, c.id, false)}
+                        {replies.map((r) => renderCommentRow(r, c.id, true))}
+                      </div>
+                    );
+                  });
+                })()
               )}
             </div>
             {commentVideo.allowComments !== false && (
               <div className="border-t border-neutral-200">
+                {replyTarget && (
+                  <div className="px-4 py-1.5 bg-neutral-100 flex items-center justify-between text-xs text-neutral-700">
+                    <span>
+                      Réponse à <strong className="font-semibold">{replyTarget.handle}</strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setReplyTarget(null)}
+                      aria-label="Annuler la réponse"
+                      className="text-neutral-500 hover:text-neutral-950 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                )}
                 <div className="px-4 pt-2.5 flex items-center gap-2 overflow-x-auto no-scrollbar">
                   {COMMENT_QUICK_EMOJIS.map((em) => (
                     <button
@@ -3122,9 +3187,11 @@ export function HomeFeedView({
                     value={commentInput}
                     onChange={(e) => setCommentInput(e.target.value)}
                     placeholder={
-                      isAuthenticated
-                        ? 'Ajouter un commentaire...'
-                        : 'Connectez-vous pour commenter...'
+                      replyTarget
+                        ? `Répondre à ${replyTarget.handle}...`
+                        : isAuthenticated
+                          ? 'Ajouter un commentaire...'
+                          : 'Connectez-vous pour commenter...'
                     }
                     className="flex-1 h-11 px-4 rounded-xl bg-neutral-100 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-[#FE2C55]"
                   />
@@ -3839,13 +3906,33 @@ export function HomeFeedView({
                 <button
                   key={reason}
                   type="button"
-                  onClick={() => {
+                  onClick={async () => {
+                    const target = reportModalVideo;
                     setHiddenVideoIds((prev) => ({
                       ...prev,
-                      [reportModalVideo.id]: true,
+                      [target.id]: true,
                     }));
                     setReportModalVideo(null);
-                    showToast('Signalement envoyé. Merci pour votre vigilance.');
+                    try {
+                      const res = await apiFetch('/api/reports', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          targetType: 'video',
+                          targetId: target.id,
+                          targetHandle: target.authorHandle,
+                          targetPreview: target.description || target.title || '',
+                          reason,
+                        }),
+                      });
+                      if (res.ok) {
+                        showToast('Signalement enregistré et transmis à l’administration NEXORA.');
+                      } else {
+                        showToast('Signalement impossible pour le moment.');
+                      }
+                    } catch {
+                      showToast('Erreur réseau lors de l’envoi du signalement.');
+                    }
                   }}
                   className="w-full p-3 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-left text-xs font-semibold text-white cursor-pointer"
                 >

@@ -4,6 +4,7 @@ import {
   MessageCircle,
   Plus,
   Settings,
+  Shield,
   Sparkles,
   User,
   Users,
@@ -94,6 +95,11 @@ const PaymentsView = lazy(() =>
 const OwnerEarningsView = lazy(() =>
   import('./components/OwnerEarningsView').then((m) => ({
     default: m.OwnerEarningsView,
+  }))
+);
+const AdminDashboardView = lazy(() =>
+  import('./components/AdminDashboardView').then((m) => ({
+    default: m.AdminDashboardView,
   }))
 );
 const OwnerConnectPaymentsView = lazy(() =>
@@ -899,6 +905,53 @@ export default function App() {
     }).catch(() => {});
   };
 
+  const [friendsLastSeenAt, setFriendsLastSeenAt] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('nexora_friends_last_seen_at') || '0');
+      return Number.isFinite(saved) ? saved : 0;
+    } catch {
+      return 0;
+    }
+  });
+
+  const markFriendsSeen = () => {
+    const now = Date.now();
+    setFriendsLastSeenAt(now);
+    try {
+      localStorage.setItem('nexora_friends_last_seen_at', String(now));
+    } catch {
+      // ignore storage errors
+    }
+    if (notifications.some((n) => !n.read && n.kind === 'new_post')) {
+      setNotifications((prev) =>
+        prev.map((n) => (n.kind === 'new_post' ? { ...n, read: true } : n))
+      );
+      apiFetch('/api/notifications/read', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }).catch(() => {});
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'friends') {
+      markFriendsSeen();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab]);
+
+  const selfLowerForFriendsDot = profile.handle.toLowerCase();
+  const hasNewFriendActivity =
+    activeTab !== 'friends' &&
+    (notifications.some((n) => !n.read && n.kind === 'new_post') ||
+      videos.some(
+        (v) =>
+          (v.isFriendPost || v.isFollowed) &&
+          v.authorHandle.toLowerCase() !== selfLowerForFriendsDot &&
+          (v.createdAt || 0) > friendsLastSeenAt
+      ));
+
   const unreadNotificationsCount = notifications.filter((n) => !n.read).length;
   const unreadMessagesCount =
     threads.reduce((acc, t) => acc + t.unreadCount, 0) + unreadNotificationsCount;
@@ -1297,7 +1350,12 @@ export default function App() {
     }
   };
 
-  const handleAddComment = async (videoId: string, text: string) => {
+  const handleAddComment = async (
+    videoId: string,
+    text: string,
+    parentId?: string,
+    replyToHandle?: string
+  ) => {
     if (!isAuthenticated && !getAuthToken()) {
       const check = await ensureActiveSession(true);
       if (!check.authenticated) {
@@ -1312,7 +1370,11 @@ export default function App() {
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ text }),
+          body: JSON.stringify({
+            text,
+            ...(parentId ? { parentId } : {}),
+            ...(replyToHandle ? { replyToHandle } : {}),
+          }),
         }
       );
       if (res?.status === 401) {
@@ -2217,6 +2279,15 @@ export default function App() {
                     label: 'Mes Gains - Créateur',
                     icon: Wallet,
                   },
+              ...(profile.role === 'owner'
+                ? [
+                    {
+                      id: 'admin' as AppTab,
+                      label: 'Administration NEXORA',
+                      icon: Shield,
+                    },
+                  ]
+                : []),
               { id: 'settings' as AppTab, label: 'Paramètres', icon: Settings },
             ].map((item) => {
               const Icon = item.icon;
@@ -2256,11 +2327,16 @@ export default function App() {
                     />
                     <span className="truncate whitespace-nowrap">{item.label}</span>
                   </span>
-                  {item.badge && (
+                  {item.badge ? (
                     <span className="min-w-[20px] h-5 px-1.5 rounded-full bg-[#FE2C55] text-white text-[10px] font-bold flex items-center justify-center tabular-nums shrink-0">
                       {item.badge}
                     </span>
-                  )}
+                  ) : item.id === 'friends' && hasNewFriendActivity ? (
+                    <span
+                      aria-label="Nouvelles vidéos d'amis"
+                      className="w-2.5 h-2.5 rounded-full bg-[#FE2C55] shrink-0"
+                    />
+                  ) : null}
                 </button>
               );
             })}
@@ -2418,6 +2494,7 @@ export default function App() {
               onOpenRewards={() => setActiveTab('monetization')}
               onOpenOwnerEarnings={() => setActiveTab('owner_earnings')}
               onOpenOwnerConnect={() => setActiveTab('owner_connect')}
+              onOpenAdmin={() => setActiveTab('admin')}
               onOpenCreatorEarnings={() => setActiveTab('creator_earnings')}
               onOpenSettings={() => setActiveTab('settings')}
               initialSubTab={profileInitialSubTab}
@@ -2628,8 +2705,17 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'admin' && profile.role === 'owner' && (
+            <AdminDashboardView
+              onBack={() => setActiveTab('profile')}
+              onOpenOwnerEarnings={() => setActiveTab('owner_earnings')}
+            />
+          )}
+
           {(activeTab === 'creator_earnings' ||
-            ((activeTab === 'owner_earnings' || activeTab === 'owner_connect') &&
+            ((activeTab === 'owner_earnings' ||
+              activeTab === 'owner_connect' ||
+              activeTab === 'admin') &&
               profile.role !== 'owner')) && (
             <CreatorEarningsView
               profile={profile}
@@ -2703,10 +2789,13 @@ export default function App() {
               setActiveDraft(null);
               setDuetSource(null);
               setCreateInitialMode('CAMÉRA');
+            } else if (tab === 'friends') {
+              markFriendsSeen();
             }
             setActiveTab(tab);
           }}
           unreadMessagesCount={unreadMessagesCount}
+          hasNewFriendActivity={hasNewFriendActivity}
           isDarkTheme={isDarkScreen}
           isOwner={false}
         />

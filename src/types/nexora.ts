@@ -42,7 +42,8 @@ export type AppTab =
   | 'owner_earnings'
   | 'owner_connect'
   | 'creator_earnings'
-  | 'settings';
+  | 'settings'
+  | 'admin';
 
 export type CreateMode =
   | 'STORY'
@@ -60,6 +61,8 @@ export interface VideoComment {
   text: string;
   timeAgo: string;
   likes: number;
+  parentId?: string;
+  replyToHandle?: string;
 }
 
 export interface VideoPost {
@@ -113,6 +116,7 @@ export interface VideoPost {
   locationLabel?: string;
   externalLink?: string;
   isSponsored?: boolean;
+  isHiddenByAdmin?: boolean;
   comments: VideoComment[];
   countryCode: EligibleCountryCode;
 }
@@ -455,4 +459,62 @@ export interface AppNotification {
   message: string;
   createdAt: number;
   read: boolean;
+}
+
+export interface ContentReport {
+  id: string;
+  targetType: 'video' | 'comment' | 'user';
+  targetId: string;
+  targetHandle: string;
+  targetPreview?: string;
+  reporterHandle: string;
+  reason: string;
+  details?: string;
+  status: 'open' | 'reviewed' | 'resolved' | 'dismissed';
+  actionTaken?: string;
+  createdAt: number;
+  resolvedAt?: number;
+}
+
+export interface PlatformRules {
+  communityRules: string;
+  allowRegistrations: boolean;
+  allowLiveStreaming: boolean;
+  autoHideReportThreshold: number;
+  maxVideoDurationSec: number;
+  maxUploadMb: number;
+  monetizationMinFollowers: number;
+  monetizationMinViews: number;
+  creatorRevenueSharePct: number;
+  updatedAt: number;
+}
+
+export interface AdminUserSummary {
+  handle: string;
+  displayName: string;
+  email?: string;
+  phone?: string;
+  countryCode: EligibleCountryCode;
+  role: 'owner' | 'creator';
+  authProvider?: 'local' | 'google';
+  isVerified: boolean;
+  isProfessional: boolean;
+  isSuspended: boolean;
+  monetizationEnabled: boolean;
+  videosCount: number;
+  followersCount: number;
+  createdAt: number;
+}
+
+export interface AdminOverviewData {
+  usersCount: number;
+  videosCount: number;
+  hiddenVideosCount: number;
+  openReportsCount: number;
+  liveRoomsCount: number;
+  suspendedUsersCount: number;
+  monetizedCreatorsCount: number;
+  totalViews: number;
+  ownerBalanceUsd: number;
+  rules: PlatformRules;
 }

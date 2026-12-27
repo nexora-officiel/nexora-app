@@ -95,6 +95,7 @@ interface ProfileViewProps {
   onOpenRewards?: () => void;
   onOpenOwnerEarnings: () => void;
   onOpenOwnerConnect?: () => void;
+  onOpenAdmin?: () => void;
   onOpenCreatorEarnings: () => void;
   onOpenSettings?: () => void;
   initialSubTab?: ProfileSubTab;
@@ -132,6 +133,7 @@ export function ProfileView({
   onOpenRewards,
   onOpenOwnerEarnings,
   onOpenOwnerConnect,
+  onOpenAdmin,
   onOpenCreatorEarnings,
   onOpenSettings,
   initialSubTab,
@@ -754,6 +756,16 @@ export function ProfileView({
                 >
                   <Settings2 className="w-4 h-4" />
                   <span>Connecter mes paiements</span>
+                </button>
+              )}
+              {onOpenAdmin && (
+                <button
+                  type="button"
+                  onClick={onOpenAdmin}
+                  className="h-10 px-3 sm:col-span-2 rounded-xl bg-[#FE2C55] hover:bg-[#e8244b] text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  <span>Administration NEXORA (Utilisateurs, Vidéos, Signalements, Règles)</span>
                 </button>
               )}
             </div>
@@ -1669,6 +1681,24 @@ export function ProfileView({
                 </span>
                 <ChevronRight className="w-4 h-4 text-neutral-400" />
               </button>
+              {isOwnerAccount && onOpenAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setProfileDrawerOpen(false);
+                    onOpenAdmin();
+                  }}
+                  className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-neutral-50 border-t border-neutral-100 text-left cursor-pointer"
+                >
+                  <span className="flex items-center gap-3">
+                    <ShieldCheck className="w-5 h-5 text-[#FE2C55]" />
+                    <span className="text-[15px] font-bold text-neutral-950">
+                      Administration NEXORA
+                    </span>
+                  </span>
+                  <ChevronRight className="w-4 h-4 text-neutral-400" />
+                </button>
+              )}
             </div>
 
             {/* Card 2: Centre des activités & Vidéos hors ligne */}

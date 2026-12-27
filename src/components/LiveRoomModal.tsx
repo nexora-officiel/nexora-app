@@ -2,20 +2,26 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
-  Eye,
+  Forward,
   Gamepad2,
   Gift,
   Heart,
+  Link2,
+  MessageSquareText,
   Mic,
   MicOff,
   Monitor,
   MonitorOff,
-  Radio,
+  MoreHorizontal,
+  Power,
   RefreshCw,
   Send,
   Share2,
+  Target,
+  User,
   UserCheck,
   UserPlus,
+  Users,
   Volume2,
   VolumeX,
   X,
@@ -30,6 +36,7 @@ import type {
   ResolvedVideoQuality,
 } from '../types/nexora';
 import { VerifiedBadge } from './NexoraLogo';
+import { TTLiveTvIcon } from './TikTokIcons';
 import type {
   LiveEndedSummary,
   LiveGameAnswerResult,
@@ -265,6 +272,7 @@ export function LiveRoomModal({
   const [activeBanner, setActiveBanner] = useState<LiveGiftEvent | null>(null);
   const [hearts, setHearts] = useState<FloatingHeart[]>([]);
   const [shareCopied, setShareCopied] = useState(false);
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -279,6 +287,7 @@ export function LiveRoomModal({
   const heartSeqRef = useRef(0);
   const lastTapRef = useRef(0);
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const chatInputRef = useRef<HTMLInputElement | null>(null);
 
   const iceServers = useMemo(() => buildIceServers(), []);
 
@@ -951,7 +960,7 @@ export function LiveRoomModal({
           <div className="w-full h-full flex flex-col items-center justify-center px-6 py-10 bg-neutral-950">
             <div className="w-full max-w-sm text-center space-y-6">
               <div className="w-16 h-16 rounded-full bg-[#FE2C55]/15 border border-[#FE2C55]/30 flex items-center justify-center mx-auto">
-                <Radio className="w-7 h-7 text-[#FE2C55]" />
+                <TTLiveTvIcon className="w-8 h-8 text-[#FE2C55]" />
               </div>
               <div className="space-y-1.5">
                 <h2 className="font-display font-bold text-2xl tracking-tight text-white">
@@ -1119,45 +1128,129 @@ export function LiveRoomModal({
             <div className="pointer-events-none absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/65 via-black/25 to-transparent z-10" />
             <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 bg-gradient-to-t from-black/80 via-black/30 to-transparent z-10" />
 
-            {/* Clean Single-Row Floating Top Header (TikTok LIVE layout) */}
+            {/* Top Header matching Screenshot 2 */}
             <header
-              className="absolute top-0 inset-x-0 z-20 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] flex items-center justify-between gap-2"
+              className="absolute top-0 inset-x-0 z-20 px-3 pt-[max(0.75rem,env(safe-area-inset-top))] space-y-2"
               onClick={(e) => e.stopPropagation()}
             >
-              {/* Left: Host Pill (+ inline Follow for viewers) */}
-              <div className="flex items-center gap-2 pl-1 pr-2 py-1 rounded-full bg-black/45 backdrop-blur-md border border-white/10 min-w-0 max-w-[70%]">
-                {hostMeta.hostAvatar ? (
-                  <img
-                    src={hostMeta.hostAvatar}
-                    alt={hostMeta.hostName}
-                    className="w-8 h-8 rounded-full object-cover object-center shrink-0 ring-2 ring-[#FE2C55]"
-                  />
-                ) : (
-                  <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#20D5EC] to-[#FE2C55] flex items-center justify-center text-xs font-extrabold shrink-0">
-                    {(hostMeta.hostName || 'N').charAt(0).toUpperCase()}
-                  </div>
-                )}
-                <div className="min-w-0 leading-tight">
-                  <p className="text-xs font-bold text-white truncate flex items-center gap-1">
-                    <span className="truncate">{hostMeta.hostName}</span>
-                    {hostMeta.hostVerified && <VerifiedBadge size={12} />}
-                  </p>
-                  <div className="flex items-center gap-1 text-[10.5px] text-white/80 font-mono-num tabular-nums whitespace-nowrap">
-                    <Heart className="w-2.5 h-2.5 text-[#FE2C55] fill-[#FE2C55] shrink-0" />
-                    <span>{liveSocket.activeLikesCount}</span>
-                    <span aria-hidden="true" className="text-white/40">·</span>
-                    <span>{formatDuration(elapsedSec)}</span>
-                    {mode === 'host' && (
-                      <>
-                        <span aria-hidden="true" className="text-white/40">·</span>
-                        <span className="text-[#25F4EE] font-semibold">
-                          {formatUsdAmount(hostShareTotalUsd)}
-                        </span>
-                      </>
+              {/* Row 1: Host pill + White heart/goal pill   |   Viewer count pill + Circular Power button */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-full bg-black/38 backdrop-blur-md min-w-0 max-w-[205px]">
+                    {hostMeta.hostAvatar ? (
+                      <img
+                        src={hostMeta.hostAvatar}
+                        alt={hostMeta.hostName}
+                        className="w-8 h-8 rounded-full object-cover object-center shrink-0 ring-[1.5px] ring-[#25F4EE]"
+                      />
+                    ) : (
+                      <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#20D5EC] to-[#FE2C55] flex items-center justify-center text-xs font-extrabold shrink-0">
+                        {(hostMeta.hostName || 'N').charAt(0).toUpperCase()}
+                      </div>
+                    )}
+                    <div className="min-w-0 leading-tight">
+                      <p className="text-[13px] font-bold text-white truncate flex items-center gap-1">
+                        <span className="truncate">{hostMeta.hostName}</span>
+                        {hostMeta.hostVerified && <VerifiedBadge size={12} />}
+                      </p>
+                      <div className="flex items-center gap-1 text-[10.5px] text-white/90 font-mono-num tabular-nums whitespace-nowrap">
+                        <Heart className="w-2.5 h-2.5 text-white fill-white shrink-0" />
+                        <span>{liveSocket.activeLikesCount}</span>
+                      </div>
+                    </div>
+                    {mode === 'viewer' && onToggleFollowHost && hostMeta.hostHandle !== currentUserHandle && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!isAuthenticated) {
+                            onRequireAuth();
+                            return;
+                          }
+                          onToggleFollowHost(hostMeta.hostHandle, !isFollowingHost);
+                        }}
+                        className={`ml-0.5 h-6 px-2.5 rounded-full text-[10.5px] font-bold inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer active:scale-95 transition-transform ${
+                          isFollowingHost
+                            ? 'bg-white/20 text-white'
+                            : 'bg-[#FE2C55] text-white'
+                        }`}
+                      >
+                        {isFollowingHost ? (
+                          <UserCheck className="w-3 h-3" />
+                        ) : (
+                          <UserPlus className="w-3 h-3" />
+                        )}
+                        <span>{isFollowingHost ? 'Suivi' : 'Suivre'}</span>
+                      </button>
                     )}
                   </div>
+
+                  {/* White pill with warm orange heart + real gift total count */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (mode === 'host') {
+                        setMoreMenuOpen(true);
+                      } else if (!isAuthenticated) {
+                        onRequireAuth();
+                      } else {
+                        setGiftTrayOpen(true);
+                      }
+                    }}
+                    title="Soutien & cadeaux LIVE"
+                    className="h-8 px-2.5 rounded-full bg-white/95 text-neutral-900 text-[12px] font-bold inline-flex items-center gap-1 shadow-sm shrink-0 cursor-pointer active:scale-95 transition-transform tabular-nums"
+                  >
+                    <Heart className="w-4 h-4 text-[#FF9259] fill-[#FF9259] shrink-0" />
+                    <span>
+                      {liveSocket.activeTotalGiftUsd > 0
+                        ? formatUsdAmount(mode === 'host' ? hostShareTotalUsd : liveSocket.activeTotalGiftUsd)
+                        : '0'}
+                    </span>
+                  </button>
                 </div>
-                {mode === 'viewer' && onToggleFollowHost && hostMeta.hostHandle !== currentUserHandle && (
+
+                {/* Right: Viewer Count Pill + Power Button */}
+                <div className="flex items-center gap-2 shrink-0">
+                  <div className="h-8 px-2.5 rounded-full bg-black/38 backdrop-blur-md text-[12px] font-semibold inline-flex items-center gap-1 font-mono-num tabular-nums">
+                    <User className="w-3.5 h-3.5 text-white/90 fill-white/80" />
+                    <span>{liveSocket.activeViewerCount}</span>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={mode === 'host' && !liveEnded ? handleEndHostLive : handleCloseModal}
+                    aria-label={mode === 'host' ? 'Terminer le LIVE' : 'Quitter le LIVE'}
+                    title={mode === 'host' ? 'Terminer le LIVE' : 'Quitter le LIVE'}
+                    className="w-8 h-8 rounded-full bg-black/25 hover:bg-black/45 flex items-center justify-center text-white drop-shadow cursor-pointer active:scale-90 transition-transform"
+                  >
+                    <Power className="w-5 h-5" strokeWidth={2.2} />
+                  </button>
+                </div>
+              </div>
+
+              {/* Row 2: LIVE populaire (left) + Ajouter objectif / Cadeau (right) */}
+              <div className="flex items-center justify-between gap-2">
+                <div className="h-7 px-2.5 rounded-full bg-black/32 backdrop-blur-sm text-[11.5px] font-semibold text-white inline-flex items-center gap-1.5">
+                  <Heart className="w-3.5 h-3.5 text-[#FF9259] fill-[#FF9259] shrink-0" />
+                  <span>
+                    {hostMeta.liveMode === 'gaming'
+                      ? hostMeta.gameCategory || 'LIVE Jeux'
+                      : 'LIVE populaire'}
+                  </span>
+                  <span className="text-white/55 font-mono-num tabular-nums text-[10.5px]">
+                    {formatDuration(elapsedSec)}
+                  </span>
+                </div>
+
+                {mode === 'host' && activeRoomId ? (
+                  <button
+                    type="button"
+                    onClick={() => setGamesDrawerOpen(true)}
+                    className="h-7 px-2.5 rounded-full bg-black/32 hover:bg-black/50 backdrop-blur-sm text-[11.5px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-transform"
+                  >
+                    <Target className="w-3.5 h-3.5 text-[#C084FC] shrink-0" strokeWidth={2.2} />
+                    <span>Ajouter objectif</span>
+                  </button>
+                ) : (
                   <button
                     type="button"
                     onClick={() => {
@@ -1165,70 +1258,12 @@ export function LiveRoomModal({
                         onRequireAuth();
                         return;
                       }
-                      onToggleFollowHost(hostMeta.hostHandle, !isFollowingHost);
+                      setGiftTrayOpen(true);
                     }}
-                    className={`ml-0.5 h-7 px-3 rounded-full text-[11px] font-bold inline-flex items-center gap-1 shrink-0 whitespace-nowrap cursor-pointer active:scale-95 transition-transform ${
-                      isFollowingHost
-                        ? 'bg-white/15 text-white'
-                        : 'bg-[#FE2C55] text-white'
-                    }`}
+                    className="h-7 px-2.5 rounded-full bg-black/32 hover:bg-black/50 backdrop-blur-sm text-[11.5px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-transform"
                   >
-                    {isFollowingHost ? (
-                      <UserCheck className="w-3 h-3" />
-                    ) : (
-                      <UserPlus className="w-3 h-3" />
-                    )}
-                    <span>{isFollowingHost ? 'Suivi' : 'Suivre'}</span>
-                  </button>
-                )}
-              </div>
-
-              {/* Right: Adaptive Quality Pill + Viewer Count + Single Close / End Button */}
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const idx = LIVE_CYCLE_ORDER.indexOf(effectiveLiveQuality);
-                    const next =
-                      liveQualityOverride === null
-                        ? '240p'
-                        : idx === LIVE_CYCLE_ORDER.length - 1
-                          ? null
-                          : LIVE_CYCLE_ORDER[idx + 1];
-                    setLiveQualityOverride(next);
-                    if (mode === 'host' && next) {
-                      for (const pc of peerMapRef.current.values()) {
-                        applyPeerVideoBitrate(pc, next);
-                      }
-                    }
-                  }}
-                  title="Adapter la qualité du direct"
-                  aria-label={`Qualité du direct : ${liveQualityOverride ? effectiveLiveQuality : `Auto ${effectiveLiveQuality}`}`}
-                  className="h-8 px-2 rounded-full bg-black/45 hover:bg-black/65 backdrop-blur-md border border-white/10 text-[10.5px] font-bold text-[#25F4EE] font-mono-num whitespace-nowrap cursor-pointer active:scale-95 transition-transform"
-                >
-                  {liveQualityOverride ? effectiveLiveQuality : `Auto ${effectiveLiveQuality}`}
-                </button>
-                <div className="h-8 px-2.5 rounded-full bg-black/45 backdrop-blur-md border border-white/10 text-[11.5px] font-semibold inline-flex items-center gap-1.5 font-mono-num tabular-nums">
-                  <Eye className="w-3.5 h-3.5 text-white/90" />
-                  <span>{liveSocket.activeViewerCount}</span>
-                </div>
-
-                {mode === 'host' && !liveEnded ? (
-                  <button
-                    type="button"
-                    onClick={handleEndHostLive}
-                    className="h-8 px-3 rounded-full bg-[#FE2C55] hover:bg-[#e8244b] text-white text-xs font-bold whitespace-nowrap cursor-pointer active:scale-95 transition-transform"
-                  >
-                    Fin
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleCloseModal}
-                    aria-label="Quitter le LIVE"
-                    className="w-9 h-9 rounded-full bg-black/45 backdrop-blur-md border border-white/10 flex items-center justify-center cursor-pointer active:scale-90 transition-transform"
-                  >
-                    <X className="w-5 h-5" />
+                    <Gift className="w-3.5 h-3.5 text-[#FE2C55] shrink-0" strokeWidth={2.2} />
+                    <span>Cadeau</span>
                   </button>
                 )}
               </div>
@@ -1237,7 +1272,7 @@ export function LiveRoomModal({
             {/* Optional subtle Goal Bar + Active Game/Poll HUDs docked below header */}
             {(liveSocket.activeGoal || liveSocket.activeGame || liveSocket.activePoll) && (
               <div
-                className="absolute top-[calc(max(0.75rem,env(safe-area-inset-top))+48px)] left-3 z-20 flex flex-col gap-2 max-w-[calc(100%-76px)]"
+                className="absolute top-[calc(max(0.75rem,env(safe-area-inset-top))+76px)] left-3 z-20 flex flex-col gap-2 max-w-[calc(100%-24px)]"
                 onClick={(e) => e.stopPropagation()}
               >
                 {liveSocket.activeGoal && (
@@ -1315,114 +1350,13 @@ export function LiveRoomModal({
 
             {/* Quiet camera/stream error alert */}
             {cameraError && (
-              <div className="absolute top-[calc(max(0.75rem,env(safe-area-inset-top))+56px)] inset-x-4 max-w-sm mx-auto z-30 px-3.5 py-2.5 rounded-xl bg-black/80 backdrop-blur-md border border-[#FE2C55]/50 text-xs font-medium text-center text-white">
+              <div className="absolute top-[calc(max(0.75rem,env(safe-area-inset-top))+82px)] inset-x-4 max-w-sm mx-auto z-30 px-3.5 py-2.5 rounded-xl bg-black/80 backdrop-blur-md border border-[#FE2C55]/50 text-xs font-medium text-center text-white">
                 {cameraError}
               </div>
             )}
 
-            {/* Right-Side Clean Floating Control Rail (thumb-friendly) */}
-            <div
-              className="absolute right-3 bottom-[calc(max(0.75rem,env(safe-area-inset-bottom))+64px)] z-20 flex flex-col items-center gap-2.5"
-              onClick={(e) => e.stopPropagation()}
-            >
-              {mode === 'host' ? (
-                <>
-                  {!liveEnded && activeRoomId && (
-                    <button
-                      type="button"
-                      onClick={() => setGamesDrawerOpen(true)}
-                      aria-label="Jeux et sondages LIVE"
-                      title="Jeux & sondages"
-                      className="w-10 h-10 rounded-full bg-black/45 backdrop-blur-md border border-white/15 text-[#25F4EE] flex items-center justify-center cursor-pointer active:scale-90 transition-transform"
-                    >
-                      <Gamepad2 className="w-[19px] h-[19px]" />
-                    </button>
-                  )}
-                  {!liveEnded && hostMeta.liveMode !== 'audio' && (
-                    <button
-                      type="button"
-                      onClick={() => void handleToggleScreenShare()}
-                      aria-label={isScreenSharing ? 'Arrêter le partage d’écran' : 'Partager l’écran'}
-                      title={isScreenSharing ? 'Arrêter l’écran' : 'Partager l’écran'}
-                      className={`w-10 h-10 rounded-full backdrop-blur-md border flex items-center justify-center cursor-pointer active:scale-90 transition-transform ${
-                        isScreenSharing
-                          ? 'bg-[#20D5EC] border-[#20D5EC] text-black'
-                          : 'bg-black/45 border-white/15 text-white'
-                      }`}
-                    >
-                      {isScreenSharing ? (
-                        <MonitorOff className="w-[18px] h-[18px]" />
-                      ) : (
-                        <Monitor className="w-[18px] h-[18px]" />
-                      )}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={toggleHostMic}
-                    aria-label={micMuted ? 'Activer le micro' : 'Couper le micro'}
-                    title={micMuted ? 'Activer le micro' : 'Couper le micro'}
-                    className={`w-10 h-10 rounded-full backdrop-blur-md border flex items-center justify-center cursor-pointer active:scale-90 transition-transform ${
-                      micMuted
-                        ? 'bg-[#FE2C55]/90 border-[#FE2C55] text-white'
-                        : 'bg-black/45 border-white/15 text-white'
-                    }`}
-                  >
-                    {micMuted ? (
-                      <MicOff className="w-[18px] h-[18px]" />
-                    ) : (
-                      <Mic className="w-[18px] h-[18px]" />
-                    )}
-                  </button>
-                  {hostMeta.liveMode !== 'audio' && !isScreenSharing && (
-                    <button
-                      type="button"
-                      onClick={handleSwitchCamera}
-                      aria-label="Changer de caméra"
-                      title="Retourner la caméra"
-                      className="w-10 h-10 rounded-full bg-black/45 backdrop-blur-md border border-white/15 text-white flex items-center justify-center cursor-pointer active:scale-90 transition-transform"
-                    >
-                      <RefreshCw className="w-[18px] h-[18px]" />
-                    </button>
-                  )}
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = !viewerMuted;
-                    setViewerMuted(next);
-                    if (videoRef.current) videoRef.current.muted = next;
-                  }}
-                  aria-label={viewerMuted ? 'Activer le son' : 'Couper le son'}
-                  title={viewerMuted ? 'Son' : 'Muet'}
-                  className="w-10 h-10 rounded-full bg-black/45 backdrop-blur-md border border-white/15 text-white flex items-center justify-center cursor-pointer active:scale-90 transition-transform"
-                >
-                  {viewerMuted ? (
-                    <VolumeX className="w-[18px] h-[18px]" />
-                  ) : (
-                    <Volume2 className="w-[18px] h-[18px]" />
-                  )}
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={handleShareLive}
-                aria-label="Partager le LIVE"
-                title="Partager"
-                className="w-10 h-10 rounded-full bg-black/45 backdrop-blur-md border border-white/15 text-white flex items-center justify-center cursor-pointer active:scale-90 transition-transform"
-              >
-                {shareCopied ? (
-                  <Check className="w-[18px] h-[18px] text-[#25F4EE]" />
-                ) : (
-                  <Share2 className="w-[18px] h-[18px]" />
-                )}
-              </button>
-            </div>
-
             {/* Smooth Rising Floating Hearts */}
-            <div className="pointer-events-none absolute right-1 bottom-20 w-20 h-56 overflow-hidden z-20">
+            <div className="pointer-events-none absolute right-2 bottom-28 w-20 h-56 overflow-hidden z-20">
               {hearts.map((h) => (
                 <Heart
                   key={h.id}
@@ -1438,114 +1372,416 @@ export function LiveRoomModal({
               ))}
             </div>
 
-            {/* Bottom Live Chat Stream & Action Bar */}
+            {/* Bottom Live Chat Stream, Input & Solid-Black Action Bar matching Screenshot 2 */}
             <div
-              className="absolute bottom-0 inset-x-0 z-20 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] space-y-2.5"
+              className="absolute bottom-0 inset-x-0 z-20 flex flex-col"
               onClick={(e) => e.stopPropagation()}
             >
-              {/* Gift Toast sits right above the chat stream (zero overlap with header/games) */}
-              {activeBanner && (
-                <div className="inline-flex items-center gap-2.5 pl-1.5 pr-3.5 py-1.5 rounded-full bg-gradient-to-r from-[#FE2C55]/90 to-[#ff6b4a]/85 backdrop-blur-md shadow-xl border border-white/20 animate-gift-banner max-w-[82%]">
-                  <div className="w-8 h-8 rounded-full bg-black/25 flex items-center justify-center text-xl shrink-0">
-                    {activeBanner.gift.emoji}
-                  </div>
-                  <div className="min-w-0 leading-tight">
-                    <div className="text-xs font-bold text-white truncate">
-                      {activeBanner.fromName}
+              <div className="px-3 pb-2.5 space-y-2">
+                {/* Gift Toast */}
+                {activeBanner && (
+                  <div className="inline-flex items-center gap-2.5 pl-1.5 pr-3.5 py-1.5 rounded-full bg-gradient-to-r from-[#FE2C55]/90 to-[#ff6b4a]/85 backdrop-blur-md shadow-xl border border-white/20 animate-gift-banner max-w-[85%]">
+                    <div className="w-8 h-8 rounded-full bg-black/25 flex items-center justify-center text-xl shrink-0">
+                      {activeBanner.gift.emoji}
                     </div>
-                    <div className="text-[11px] text-white/90 truncate">
-                      {activeBanner.gift.label} · {formatUsdAmount(activeBanner.gift.usd)}
+                    <div className="min-w-0 leading-tight">
+                      <div className="text-xs font-bold text-white truncate">
+                        {activeBanner.fromName}
+                      </div>
+                      <div className="text-[11px] text-white/90 truncate">
+                        {activeBanner.gift.label} · {formatUsdAmount(activeBanner.gift.usd)}
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
+                )}
 
-              {/* Fading Live Chat Messages */}
-              <div
-                ref={chatScrollRef}
-                className="max-h-40 overflow-y-auto no-scrollbar space-y-1.5 pr-14 [mask-image:linear-gradient(to_bottom,transparent_0%,black_24%,black_100%)]"
-              >
-                {liveSocket.chatMessages.length === 0 ? (
-                  <p className="inline-block px-3 py-1.5 rounded-2xl bg-black/35 backdrop-blur-[2px] text-xs text-white/80">
-                    Bienvenue dans le LIVE ! Tape deux fois pour envoyer des cœurs.
-                  </p>
-                ) : (
-                  liveSocket.chatMessages.map((msg) => {
-                    const isJoinMsg = msg.text === 'a rejoint';
-                    return (
-                      <div key={msg.id} className="flex">
-                        <div
-                          className={`px-3 py-1.5 rounded-2xl text-[12.5px] leading-snug max-w-full break-words ${
-                            msg.isGift
-                              ? 'bg-gradient-to-r from-[#FE2C55]/85 to-[#ff6b4a]/80 text-white font-semibold border border-white/20'
-                              : isJoinMsg
-                                ? 'bg-black/25 text-white/75'
-                                : 'bg-black/40 backdrop-blur-[2px] text-white'
-                          }`}
-                        >
-                          <span
-                            className={`font-bold mr-1.5 ${
-                              msg.isGift
-                                ? 'text-white'
-                                : isJoinMsg
-                                  ? 'text-white/90'
-                                  : 'text-[#25F4EE]'
-                            }`}
-                          >
-                            {msg.authorName}
+                {/* Translucent Live Chat & Real Host Action Cards */}
+                <div
+                  ref={chatScrollRef}
+                  className="max-h-48 overflow-y-auto no-scrollbar space-y-1.5"
+                >
+                  {liveSocket.chatMessages.length === 0 ? (
+                    mode === 'host' ? (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-black/38 backdrop-blur-sm text-[12px] text-white max-w-[96%]">
+                          <span className="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center shrink-0">
+                            <Heart className="w-3.5 h-3.5 text-white" />
                           </span>
-                          <span>{msg.text}</span>
+                          <span className="flex-1 min-w-0 leading-snug">
+                            Définis un objectif pour motiver tes spectateurs
+                          </span>
+                          <span className="w-px h-5 bg-white/25 shrink-0" />
+                          <button
+                            type="button"
+                            onClick={() => setGamesDrawerOpen(true)}
+                            className="font-semibold text-white whitespace-nowrap cursor-pointer px-1"
+                          >
+                            Objectif
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-black/38 backdrop-blur-sm text-[12px] text-white max-w-[96%]">
+                          <span className="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center shrink-0">
+                            <Link2 className="w-3.5 h-3.5 text-white" />
+                          </span>
+                          <span className="flex-1 min-w-0 leading-snug">
+                            Partage ton lien pour inviter plus de monde en direct
+                          </span>
+                          <span className="w-px h-5 bg-white/25 shrink-0" />
+                          <button
+                            type="button"
+                            onClick={handleShareLive}
+                            className="font-semibold text-white whitespace-nowrap cursor-pointer px-1"
+                          >
+                            {shareCopied ? 'Copié' : 'Partager'}
+                          </button>
+                        </div>
+
+                        <div className="flex items-center gap-2.5 px-3 py-2 rounded-2xl bg-black/38 backdrop-blur-sm text-[12px] text-white max-w-[92%]">
+                          <span className="w-7 h-7 rounded-full bg-white/15 flex items-center justify-center shrink-0">
+                            <Gamepad2 className="w-3.5 h-3.5 text-[#25F4EE]" />
+                          </span>
+                          <span className="flex-1 min-w-0 leading-snug">
+                            Lance un jeu ou un sondage en temps réel
+                          </span>
+                          <span className="w-px h-5 bg-white/25 shrink-0" />
+                          <button
+                            type="button"
+                            onClick={() => setGamesDrawerOpen(true)}
+                            className="font-semibold text-white whitespace-nowrap cursor-pointer px-1"
+                          >
+                            Animer
+                          </button>
                         </div>
                       </div>
-                    );
-                  })
-                )}
+                    ) : (
+                      <p className="inline-block px-3 py-1.5 rounded-2xl bg-black/38 backdrop-blur-[2px] text-xs text-white/90">
+                        Bienvenue dans le LIVE ! Tape deux fois pour envoyer des cœurs.
+                      </p>
+                    )
+                  ) : (
+                    liveSocket.chatMessages.map((msg) => {
+                      const isJoinMsg = msg.text === 'a rejoint';
+                      return (
+                        <div key={msg.id} className="flex">
+                          <div
+                            className={`px-3 py-1.5 rounded-2xl text-[12.5px] leading-snug max-w-[92%] break-words ${
+                              msg.isGift
+                                ? 'bg-gradient-to-r from-[#FE2C55]/85 to-[#ff6b4a]/80 text-white font-semibold border border-white/20'
+                                : isJoinMsg
+                                  ? 'bg-black/30 text-white/80'
+                                  : 'bg-black/42 backdrop-blur-[2px] text-white'
+                            }`}
+                          >
+                            <span
+                              className={`font-bold mr-1.5 ${
+                                msg.isGift
+                                  ? 'text-white'
+                                  : isJoinMsg
+                                    ? 'text-white/90'
+                                    : 'text-[#25F4EE]'
+                              }`}
+                            >
+                              {msg.authorName}
+                            </span>
+                            <span>{msg.text}</span>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* Compact Live Chat Input Row */}
+                <form onSubmit={handleSendChat} className="flex items-center gap-2">
+                  <input
+                    ref={chatInputRef}
+                    type="text"
+                    value={chatText}
+                    onChange={(e) => setChatText(e.target.value)}
+                    placeholder="Saisis ton message..."
+                    className="flex-1 min-w-0 h-9 px-3.5 rounded-full bg-black/42 backdrop-blur-md border border-white/12 text-[13px] text-white placeholder:text-white/65 focus:outline-none focus:border-white/40"
+                  />
+                  {chatText.trim().length > 0 && (
+                    <button
+                      type="submit"
+                      aria-label="Envoyer"
+                      className="w-9 h-9 rounded-full bg-[#FE2C55] flex items-center justify-center text-white shrink-0 cursor-pointer active:scale-90 transition-transform"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleSendLike(1)}
+                    aria-label="Aimer le LIVE"
+                    className="w-9 h-9 rounded-full bg-black/42 backdrop-blur-md border border-white/12 flex items-center justify-center text-[#FE2C55] shrink-0 active:scale-90 transition-transform cursor-pointer"
+                  >
+                    <Heart className="w-[18px] h-[18px] fill-[#FE2C55]" />
+                  </button>
+                </form>
               </div>
 
-              {/* Clean Bottom Input & Gift / Heart Bar */}
-              <form onSubmit={handleSendChat} className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={chatText}
-                  onChange={(e) => setChatText(e.target.value)}
-                  placeholder="Saisis ton message..."
-                  className="flex-1 min-w-0 h-11 px-4 rounded-full bg-black/45 backdrop-blur-md border border-white/15 text-sm text-white placeholder:text-white/65 focus:outline-none focus:border-white/40"
-                />
-                {chatText.trim().length > 0 && (
-                  <button
-                    type="submit"
-                    aria-label="Envoyer"
-                    className="w-11 h-11 rounded-full bg-[#FE2C55] flex items-center justify-center text-white shrink-0 cursor-pointer active:scale-90 transition-transform"
-                  >
-                    <Send className="w-4 h-4" />
-                  </button>
-                )}
-                {mode === 'viewer' && (
+              {/* Solid-Black Safe-Area Bottom Action Bar matching Screenshot 2 */}
+              <div className="bg-black border-t border-white/10 px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex items-center justify-between">
+                {/* Left: Neon Cyan/Pink Co-LIVE Link + Multi-guest Users */}
+                <div className="flex items-center gap-3.5">
                   <button
                     type="button"
                     onClick={() => {
-                      if (!isAuthenticated) {
-                        onRequireAuth();
-                        return;
+                      if (mode === 'host' && activeRoomId) {
+                        setGamesDrawerOpen(true);
+                      } else {
+                        handleShareLive();
                       }
-                      setGiftTrayOpen(true);
                     }}
-                    aria-label="Envoyer un cadeau LIVE"
-                    className="w-11 h-11 rounded-full bg-black/45 backdrop-blur-md border border-[#FE2C55]/70 text-[#FE2C55] flex items-center justify-center shrink-0 active:scale-90 transition-transform cursor-pointer"
+                    aria-label="Inviter ou partager le lien LIVE"
+                    className="relative w-9 h-9 flex items-center justify-center cursor-pointer active:scale-90 transition-transform"
                   >
-                    <Gift className="w-5 h-5" />
+                    <Link2 className="w-[26px] h-[26px] text-[#25F4EE] -translate-x-[1px]" strokeWidth={2.2} />
+                    <Link2 className="w-[26px] h-[26px] text-[#FE2C55] absolute translate-x-[1.5px] opacity-80" strokeWidth={2.2} />
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => handleSendLike(1)}
-                  aria-label="Aimer le LIVE"
-                  className="w-11 h-11 rounded-full bg-black/45 backdrop-blur-md border border-white/15 flex items-center justify-center text-[#FE2C55] shrink-0 active:scale-90 transition-transform cursor-pointer"
-                >
-                  <Heart className="w-5 h-5 fill-[#FE2C55]" />
-                </button>
-              </form>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (mode === 'host' && activeRoomId) {
+                        setGamesDrawerOpen(true);
+                      } else {
+                        setMoreMenuOpen(true);
+                      }
+                    }}
+                    aria-label="Spectateurs et interactions"
+                    className="relative w-9 h-9 flex items-center justify-center cursor-pointer active:scale-90 transition-transform"
+                  >
+                    <Users className="w-[25px] h-[25px] text-[#25F4EE] -translate-x-[1px]" strokeWidth={2} />
+                    <Users className="w-[25px] h-[25px] text-[#FE2C55] absolute translate-x-[1.5px] opacity-80" strokeWidth={2} />
+                  </button>
+                </div>
+
+                {/* Right: Interagir + Share + Avatar/Gift thumbnail + More (...) */}
+                <div className="flex items-center gap-4">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (mode === 'host' && activeRoomId) {
+                        setGamesDrawerOpen(true);
+                      } else {
+                        chatInputRef.current?.focus();
+                      }
+                    }}
+                    aria-label="Interagir"
+                    className="w-8 h-8 flex items-center justify-center text-white cursor-pointer active:scale-90 transition-transform"
+                  >
+                    <MessageSquareText className="w-[24px] h-[24px]" strokeWidth={1.9} />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleShareLive}
+                    aria-label="Partager le LIVE"
+                    className="w-8 h-8 flex items-center justify-center text-white cursor-pointer active:scale-90 transition-transform"
+                  >
+                    {shareCopied ? (
+                      <Check className="w-[24px] h-[24px] text-[#25F4EE]" strokeWidth={2.2} />
+                    ) : (
+                      <Forward className="w-[25px] h-[25px]" strokeWidth={1.9} />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (mode === 'viewer') {
+                        if (!isAuthenticated) {
+                          onRequireAuth();
+                          return;
+                        }
+                        setGiftTrayOpen(true);
+                      } else {
+                        toggleHostMic();
+                      }
+                    }}
+                    aria-label={mode === 'viewer' ? 'Envoyer un cadeau' : micMuted ? 'Activer le micro' : 'Couper le micro'}
+                    className="relative w-8 h-8 rounded-lg overflow-hidden border border-white/25 flex items-center justify-center bg-neutral-900 cursor-pointer active:scale-90 transition-transform"
+                  >
+                    {mode === 'viewer' ? (
+                      <Gift className="w-[18px] h-[18px] text-[#FE2C55]" strokeWidth={2.2} />
+                    ) : hostMeta.hostAvatar ? (
+                      <img
+                        src={hostMeta.hostAvatar}
+                        alt=""
+                        className={`w-full h-full object-cover object-center ${micMuted ? 'opacity-40 grayscale' : ''}`}
+                      />
+                    ) : (
+                      <Mic className={`w-[18px] h-[18px] ${micMuted ? 'text-[#FE2C55]' : 'text-white'}`} />
+                    )}
+                    <span className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-[#FE2C55] ring-1 ring-black" />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setMoreMenuOpen(true)}
+                    aria-label="Plus d'options LIVE"
+                    className="w-8 h-8 flex items-center justify-center text-white cursor-pointer active:scale-90 transition-transform"
+                  >
+                    <MoreHorizontal className="w-[25px] h-[25px]" strokeWidth={2.2} />
+                  </button>
+                </div>
+              </div>
             </div>
+
+            {/* More LIVE Controls Bottom Sheet (preserves 100% of host/viewer controls) */}
+            {moreMenuOpen && (
+              <div
+                className="fixed inset-0 z-40 bg-black/60 backdrop-blur-[2px] flex items-end justify-center"
+                onClick={() => setMoreMenuOpen(false)}
+              >
+                <div
+                  className="w-full max-w-lg rounded-t-3xl bg-neutral-950/95 backdrop-blur-xl border-t border-white/15 px-5 pt-2.5 pb-[max(1.5rem,env(safe-area-inset-bottom))] space-y-4 animate-sheet-up"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="w-10 h-1 rounded-full bg-white/25 mx-auto" />
+                  <div className="flex items-center justify-between">
+                    <h3 className="font-display font-bold text-base text-white">
+                      Options du LIVE
+                    </h3>
+                    <button
+                      type="button"
+                      onClick={() => setMoreMenuOpen(false)}
+                      aria-label="Fermer les options"
+                      className="w-8 h-8 rounded-full bg-white/10 flex items-center justify-center cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2.5">
+                    {mode === 'host' ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={toggleHostMic}
+                          className={`p-3 rounded-2xl border flex flex-col items-center gap-1.5 text-xs font-semibold cursor-pointer ${
+                            micMuted
+                              ? 'bg-[#FE2C55]/20 border-[#FE2C55] text-white'
+                              : 'bg-white/[0.06] border-white/10 text-white'
+                          }`}
+                        >
+                          {micMuted ? <MicOff className="w-5 h-5 text-[#FE2C55]" /> : <Mic className="w-5 h-5" />}
+                          <span>{micMuted ? 'Micro coupé' : 'Micro actif'}</span>
+                        </button>
+
+                        {hostMeta.liveMode !== 'audio' && !isScreenSharing && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              handleSwitchCamera();
+                              setMoreMenuOpen(false);
+                            }}
+                            className="p-3 rounded-2xl bg-white/[0.06] border border-white/10 flex flex-col items-center gap-1.5 text-xs font-semibold text-white cursor-pointer"
+                          >
+                            <RefreshCw className="w-5 h-5" />
+                            <span>Retourner</span>
+                          </button>
+                        )}
+
+                        {hostMeta.liveMode !== 'audio' && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void handleToggleScreenShare();
+                              setMoreMenuOpen(false);
+                            }}
+                            className={`p-3 rounded-2xl border flex flex-col items-center gap-1.5 text-xs font-semibold cursor-pointer ${
+                              isScreenSharing
+                                ? 'bg-[#20D5EC]/25 border-[#20D5EC] text-[#25F4EE]'
+                                : 'bg-white/[0.06] border-white/10 text-white'
+                            }`}
+                          >
+                            {isScreenSharing ? <MonitorOff className="w-5 h-5" /> : <Monitor className="w-5 h-5" />}
+                            <span>{isScreenSharing ? 'Stop écran' : 'Partager écran'}</span>
+                          </button>
+                        )}
+
+                        {activeRoomId && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              setGamesDrawerOpen(true);
+                            }}
+                            className="p-3 rounded-2xl bg-white/[0.06] border border-white/10 flex flex-col items-center gap-1.5 text-xs font-semibold text-white cursor-pointer"
+                          >
+                            <Gamepad2 className="w-5 h-5 text-[#25F4EE]" />
+                            <span>Jeux & Sondages</span>
+                          </button>
+                        )}
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = !viewerMuted;
+                          setViewerMuted(next);
+                          if (videoRef.current) videoRef.current.muted = next;
+                        }}
+                        className="p-3 rounded-2xl bg-white/[0.06] border border-white/10 flex flex-col items-center gap-1.5 text-xs font-semibold text-white cursor-pointer"
+                      >
+                        {viewerMuted ? <VolumeX className="w-5 h-5 text-[#FE2C55]" /> : <Volume2 className="w-5 h-5" />}
+                        <span>{viewerMuted ? 'Son coupé' : 'Son actif'}</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const idx = LIVE_CYCLE_ORDER.indexOf(effectiveLiveQuality);
+                        const next =
+                          liveQualityOverride === null
+                            ? '240p'
+                            : idx === LIVE_CYCLE_ORDER.length - 1
+                              ? null
+                              : LIVE_CYCLE_ORDER[idx + 1];
+                        setLiveQualityOverride(next);
+                        if (mode === 'host' && next) {
+                          for (const pc of peerMapRef.current.values()) {
+                            applyPeerVideoBitrate(pc, next);
+                          }
+                        }
+                      }}
+                      className="p-3 rounded-2xl bg-white/[0.06] border border-white/10 flex flex-col items-center gap-1.5 text-xs font-semibold text-[#25F4EE] cursor-pointer"
+                    >
+                      <span className="text-sm font-mono-num font-bold leading-5">
+                        {liveQualityOverride ? effectiveLiveQuality : 'AUTO'}
+                      </span>
+                      <span className="text-white">Qualité ({effectiveLiveQuality})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        handleShareLive();
+                        setMoreMenuOpen(false);
+                      }}
+                      className="p-3 rounded-2xl bg-white/[0.06] border border-white/10 flex flex-col items-center gap-1.5 text-xs font-semibold text-white cursor-pointer"
+                    >
+                      <Share2 className="w-5 h-5" />
+                      <span>Partager</span>
+                    </button>
+                  </div>
+
+                  {mode === 'host' && (
+                    <div className="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-white/[0.04] border border-white/10 text-xs">
+                      <span className="text-neutral-400">Gains estimés (50 % créateur)</span>
+                      <span className="font-mono-num font-bold text-[#25F4EE]">
+                        {formatUsdAmount(hostShareTotalUsd)}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
 
             {/* In-Room Gift Tray Bottom Sheet */}
             {giftTrayOpen && (() => {

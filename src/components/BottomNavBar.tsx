@@ -1,7 +1,8 @@
 import React from 'react';
-import { Plus, Wallet } from 'lucide-react';
+import { Wallet } from 'lucide-react';
 import { AppTab } from '../types/nexora';
 import {
+  TTCreatePlusIcon,
   TTFriendsIcon,
   TTHomeIcon,
   TTMessagesIcon,
@@ -12,6 +13,7 @@ interface BottomNavBarProps {
   activeTab: AppTab;
   onSelectTab: (tab: AppTab) => void;
   unreadMessagesCount: number;
+  hasNewFriendActivity?: boolean;
   isDarkTheme: boolean;
   isOwner?: boolean;
 }
@@ -20,6 +22,7 @@ export function BottomNavBar({
   activeTab,
   onSelectTab,
   unreadMessagesCount,
+  hasNewFriendActivity = false,
   isDarkTheme,
   isOwner = false,
 }: BottomNavBarProps) {
@@ -70,7 +73,17 @@ export function BottomNavBar({
           onClick={() => onSelectTab('friends')}
           className={tabClass(activeTab === 'friends')}
         >
-          <TTFriendsIcon className="w-[24px] h-[24px]" active={activeTab === 'friends'} />
+          <div className="relative">
+            <TTFriendsIcon className="w-[24px] h-[24px]" active={activeTab === 'friends'} />
+            {hasNewFriendActivity && activeTab !== 'friends' && (
+              <span
+                aria-label="Nouvelles vidéos d'amis"
+                className={`absolute -top-0.5 -right-1 w-[8px] h-[8px] rounded-full bg-[#FE2C55] ring-[1.5px] ${
+                  isDarkTheme ? 'ring-black' : 'ring-white'
+                }`}
+              />
+            )}
+          </div>
           <span className="text-[10.5px] leading-none tracking-tight whitespace-nowrap">
             Amis
           </span>
@@ -100,17 +113,17 @@ export function BottomNavBar({
             <button
               type="button"
               onClick={() => onSelectTab('create')}
-              aria-label="Créer une vidéo"
-              className="relative w-[48px] h-[31px] flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+              aria-label="Publier une vidéo"
+              className="relative w-[49px] h-[30px] flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
             >
-              <span className="absolute left-0 w-[39px] h-[31px] rounded-[10px] bg-[#25F4EE]" />
-              <span className="absolute right-0 w-[39px] h-[31px] rounded-[10px] bg-[#FE2C55]" />
+              <span className="absolute left-0 w-[39px] h-[30px] rounded-[11px] bg-[#25F4EE]" />
+              <span className="absolute right-0 w-[39px] h-[30px] rounded-[11px] bg-[#FE2C55]" />
               <span
-                className={`relative z-10 w-[39px] h-[31px] rounded-[10px] flex items-center justify-center shadow-xs ${
+                className={`relative z-10 w-[39px] h-[30px] rounded-[10px] flex items-center justify-center shadow-xs ${
                   isDarkTheme ? 'bg-white text-black' : 'bg-neutral-950 text-white'
                 }`}
               >
-                <Plus className="w-[20px] h-[20px]" strokeWidth={3} />
+                <TTCreatePlusIcon className="w-[18px] h-[18px]" />
               </span>
             </button>
           )}

@@ -368,3 +368,116 @@ export function TTProfileIcon({ className = 'w-[24px] h-[24px]', active }: IconP
     </svg>
   );
 }
+
+/** Authentic filled right-rail Heart icon */
+export function TTFeedHeartIcon({ className = 'w-[34px] h-[34px]' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <path d="M12 20.6c-.28 0-.56-.09-.8-.27C6.8 17.05 3 13.72 3 9.48 3 6.22 5.52 3.8 8.62 3.8c1.48 0 2.86.65 3.38 1.54.52-.89 1.9-1.54 3.38-1.54C18.48 3.8 21 6.22 21 9.48c0 4.24-3.8 7.57-8.2 10.85-.24.18-.52.27-.8.27Z" />
+    </svg>
+  );
+}
+
+/** Authentic filled right-rail Comment bubble icon with 3 subtle dots */
+export function TTFeedCommentIcon({ className = 'w-[34px] h-[34px]' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <path
+        d="M12 3.4c-5.1 0-9.2 3.65-9.2 8.15 0 2.2 1 4.2 2.65 5.65-.15 1.1-.6 2.15-1.25 3-.2.26.02.63.34.58 1.55-.25 3.05-.8 4.2-1.55 1.02.3 2.12.47 3.26.47 5.1 0 9.2-3.65 9.2-8.15S17.1 3.4 12 3.4Z"
+        fill="currentColor"
+      />
+      <circle cx="8.3" cy="11.55" r="1.25" fill="rgba(0,0,0,0.45)" />
+      <circle cx="12" cy="11.55" r="1.25" fill="rgba(0,0,0,0.45)" />
+      <circle cx="15.7" cy="11.55" r="1.25" fill="rgba(0,0,0,0.45)" />
+    </svg>
+  );
+}
+
+/** Authentic filled right-rail Bookmark ribbon icon */
+export function TTFeedBookmarkIcon({ className = 'w-[33px] h-[33px]' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <path d="M6.4 3.2h11.2c1.1 0 2 .9 2 2v15.4c0 .78-.88 1.24-1.52.8L12 17.15l-6.08 4.25c-.64.44-1.52-.02-1.52-.8V5.2c0-1.1.9-2 2-2Z" />
+    </svg>
+  );
+}
+
+/** Authentic filled right-rail curved Share arrow icon */
+export function TTFeedShareIcon({ className = 'w-[34px] h-[34px]' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <path d="M13.5 4.8c0-.8.94-1.24 1.56-.73l7 5.75c.46.38.46 1.08 0 1.46l-7 5.75c-.62.51-1.56.07-1.56-.73v-2.75c-4.35 0-7.72 1.32-10.1 4.1-.45.53-1.32.16-1.22-.52C3 11.4 7.05 7.55 13.5 7.55V4.8Z" />
+    </svg>
+  );
+}
+
+/** Authentic TikTok-style LIVE TV box with V-antennas + bold LIVE lettering */
+export function TTLiveTvIcon({ className = 'w-[28px] h-[28px]' }: IconProps) {
+  return (
+    <svg viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+      <path
+        d="M9.6 4.4 14 8.4l4.4-4"
+        stroke="currentColor"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <rect
+        x="3.2"
+        y="8.4"
+        width="21.6"
+        height="15.2"
+        rx="4"
+        stroke="currentColor"
+        strokeWidth="2.1"
+      />
+      <text
+        x="14"
+        y="18.8"
+        textAnchor="middle"
+        fill="currentColor"
+        fontSize="7.4"
+        fontWeight="900"
+        letterSpacing="0.2"
+        fontFamily="system-ui, -apple-system, sans-serif"
+      >
+        LIVE
+      </text>
+    </svg>
+  );
+}
+
+/** Authentic thick rounded center Create (+) symbol */
+export function TTCreatePlusIcon({ className = 'w-[18px] h-[18px]' }: IconProps) {
+  return (
+    <svg viewBox="0 0 20 20" fill="none" className={className} aria-hidden="true">
+      <path
+        d="M10 3.2v13.6M3.2 10h13.6"
+        stroke="currentColor"
+        strokeWidth="2.9"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}
+
+/** Authentic Publish upward arrow symbol */
+export function TTPublishArrowIcon({ className = 'w-4 h-4' }: IconProps) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" className={className} aria-hidden="true">
+      <path
+        d="M12 19V5.5M12 5.5 6.8 10.7M12 5.5l5.2 5.2"
+        stroke="currentColor"
+        strokeWidth="2.4"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M5 19.5h14"
+        stroke="currentColor"
+        strokeWidth="2.1"
+        strokeLinecap="round"
+      />
+    </svg>
+  );
+}

@@ -58,6 +58,8 @@ const MESSAGES_FILE_PATH = path.resolve(DATA_DIR, '.nexora-messages.json');
 const USERS_FILE_PATH = path.resolve(DATA_DIR, '.nexora-users.json');
 const NOTIFICATIONS_FILE_PATH = path.resolve(DATA_DIR, '.nexora-notifications.json');
 const PAYMENT_ORDERS_PATH = path.resolve(DATA_DIR, '.nexora-payment-orders.json');
+const REPORTS_FILE_PATH = path.resolve(DATA_DIR, '.nexora-reports.json');
+const PLATFORM_RULES_PATH = path.resolve(DATA_DIR, '.nexora-platform-rules.json');
 const UPLOADS_DIR = path.resolve(DATA_DIR, '.nexora-uploads');
 const MEDIA_BUCKETS = new Set(['videos', 'thumbnails', 'avatars']);
 const VIDEOS_BUCKET_DIR = path.resolve(UPLOADS_DIR, 'videos');
@@ -135,6 +137,8 @@ interface StoredUserAccount {
   identityDocType?: IdentityDocType;
   identityVerifiedAt?: string;
   monetizationNotifyEnabled?: boolean;
+  monetizationEnabled?: boolean;
+  isSuspended?: boolean;
   authProvider?: 'local' | 'google';
   googleSub?: string;
   passwordSalt?: string;
@@ -302,6 +306,75 @@ if (!cachedInteractions.commentLikesBy) cachedInteractions.commentLikesBy = {};
 if (!cachedInteractions.userFollows) cachedInteractions.userFollows = {};
 if (!cachedInteractions.userUnfollows) cachedInteractions.userUnfollows = {};
 if (!cachedInteractions.userFriends) cachedInteractions.userFriends = {};
+
+interface StoredContentReport {
+  id: string;
+  targetType: 'video' | 'comment' | 'user';
+  targetId: string;
+  targetHandle: string;
+  targetPreview?: string;
+  reporterHandle: string;
+  reason: string;
+  details?: string;
+  status: 'open' | 'reviewed' | 'resolved' | 'dismissed';
+  actionTaken?: string;
+  createdAt: number;
+  resolvedAt?: number;
+}
+
+interface StoredPlatformRules {
+  communityRules: string;
+  allowRegistrations: boolean;
+  allowLiveStreaming: boolean;
+  autoHideReportThreshold: number;
+  maxVideoDurationSec: number;
+  maxUploadMb: number;
+  monetizationMinFollowers: number;
+  monetizationMinViews: number;
+  creatorRevenueSharePct: number;
+  updatedAt: number;
+}
+
+const DEFAULT_PLATFORM_RULES: StoredPlatformRules = {
+  communityRules:
+    '1. Respectez les autres membres : aucun harcèlement ni discours haineux.\n2. Publiez uniquement des contenus que vous avez le droit de partager.\n3. Aucun contenu dangereux, violent ou frauduleux n’est autorisé.\n4. Les créateurs éligibles doivent respecter l’âge minimum et les règles de monétisation NEXORA.',
+  allowRegistrations: true,
+  allowLiveStreaming: true,
+  autoHideReportThreshold: 5,
+  maxVideoDurationSec: 180,
+  maxUploadMb: 50,
+  monetizationMinFollowers: 1000,
+  monetizationMinViews: 10000,
+  creatorRevenueSharePct: 60,
+  updatedAt: Date.now(),
+};
+
+let cachedReports: StoredContentReport[] = loadJsonFromDisk(REPORTS_FILE_PATH, []);
+if (!Array.isArray(cachedReports)) cachedReports = [];
+
+let cachedPlatformRules: StoredPlatformRules = {
+  ...DEFAULT_PLATFORM_RULES,
+  ...loadJsonFromDisk<Partial<StoredPlatformRules>>(PLATFORM_RULES_PATH, {}),
+};
+
+function saveReportsToDisk(next: StoredContentReport[]): void {
+  cachedReports = next.slice(0, 500);
+  saveJsonToDisk(REPORTS_FILE_PATH, cachedReports);
+}
+
+function savePlatformRulesToDisk(next: StoredPlatformRules): void {
+  cachedPlatformRules = next;
+  saveJsonToDisk(PLATFORM_RULES_PATH, cachedPlatformRules);
+}
+
+function isCreatorSuspended(handle?: string): boolean {
+  if (!handle) return false;
+  const hLower = handle.trim().toLowerCase();
+  const acct = Object.values(cachedUsers.creators).find(
+    (c) => c.handle.toLowerCase() === hLower
+  );
+  return Boolean(acct?.isSuspended);
+}
 
 interface StoredPaymentOrder {
   id: string;
@@ -1333,6 +1406,66 @@ function computeFeedEngagementScore(v: VideoPost, nowMs: number): number {
   const freshnessBoost =
     ageHours <= 6 ? 120 : ageHours <= 24 ? 60 : ageHours <= 72 ? 25 : 0;
   return baseEngagement + freshnessBoost;
+}
+
+function computePersonalizedFeedScore(
+  v: VideoPost,
+  actorKey: string,
+  nowMs: number,
+  affinity: {
+    followed: Set<string>;
+    friends: Set<string>;
+    preferredTags: Map<string, number>;
+    preferredCats: Map<string, number>;
+    likedAuthors: Map<string, number>;
+  }
+): number {
+  let score = computeFeedEngagementScore(v, nowMs);
+  const authorLower = v.authorHandle.toLowerCase();
+  if (affinity.friends.has(authorLower)) score += 90;
+  else if (affinity.followed.has(authorLower)) score += 55;
+  score += Math.min(80, (affinity.likedAuthors.get(authorLower) || 0) * 20);
+  const tags = Array.isArray(v.hashtags) ? v.hashtags : extractHashtags(v.description);
+  for (const tag of tags) {
+    const key = tag.toLowerCase();
+    score += Math.min(45, (affinity.preferredTags.get(key) || 0) * 15);
+  }
+  for (const cat of v.categories || []) {
+    score += Math.min(35, (affinity.preferredCats.get(cat) || 0) * 10);
+  }
+  // Gently de-prioritize videos already liked/viewed by this actor so fresh videos rise
+  const viewedList = cachedInteractions.viewedBy?.[v.id] || [];
+  if (viewedList.includes(actorKey)) score -= 35;
+  return score;
+}
+
+function buildActorAffinity(actorKey: string) {
+  const followed = new Set(
+    (cachedInteractions.userFollows?.[actorKey] || []).map((h) => h.toLowerCase())
+  );
+  const friends = new Set(
+    (cachedInteractions.userFriends?.[actorKey] || []).map((h) => h.toLowerCase())
+  );
+  const preferredTags = new Map<string, number>();
+  const preferredCats = new Map<string, number>();
+  const likedAuthors = new Map<string, number>();
+  for (const vid of cachedFeed) {
+    const liked = (cachedInteractions.likedBy[vid.id] || []).includes(actorKey);
+    const saved = (cachedInteractions.bookmarkedBy[vid.id] || []).includes(actorKey);
+    if (!liked && !saved) continue;
+    const weight = liked && saved ? 2 : 1;
+    const aKey = vid.authorHandle.toLowerCase();
+    likedAuthors.set(aKey, (likedAuthors.get(aKey) || 0) + weight);
+    const tags = Array.isArray(vid.hashtags) ? vid.hashtags : extractHashtags(vid.description);
+    for (const tag of tags) {
+      const k = tag.toLowerCase();
+      preferredTags.set(k, (preferredTags.get(k) || 0) + weight);
+    }
+    for (const cat of vid.categories || []) {
+      preferredCats.set(cat, (preferredCats.get(cat) || 0) + weight);
+    }
+  }
+  return { followed, friends, preferredTags, preferredCats, likedAuthors };
 }
 
 function loadNotificationsFromDisk(): AppNotification[] {
@@ -2529,6 +2662,11 @@ async function createServer() {
   // Creator registration (always assigns least-privilege role: 'creator')
   app.post('/api/auth/register', (req, res) => {
     syncUsersFromDisk();
+    if (!cachedPlatformRules.allowRegistrations) {
+      return res.status(403).json({
+        error: 'Les nouvelles inscriptions sont temporairement suspendues par l’administration NEXORA.',
+      });
+    }
     const rawDisplayName =
       typeof req.body?.displayName === 'string' && req.body.displayName.trim()
         ? req.body.displayName.trim().slice(0, 80)
@@ -2836,6 +2974,12 @@ async function createServer() {
     ) {
       return res.status(401).json({
         error: 'Gmail, téléphone, identifiant ou mot de passe incorrect.',
+      });
+    }
+
+    if (existing.isSuspended) {
+      return res.status(403).json({
+        error: 'Ce compte a été suspendu par l’administration NEXORA.',
       });
     }
 
@@ -3623,6 +3767,9 @@ async function createServer() {
     const nowMs = Date.now();
     const visible = cachedFeed.filter((v) => {
       const authorLower = v.authorHandle.toLowerCase();
+      if (v.isHiddenByAdmin && authUser?.role !== 'owner' && authorLower !== actorKey) {
+        return false;
+      }
       if (v.visibility === 'private') {
         return authorLower === actorKey || authUser?.role === 'owner';
       }
@@ -3640,7 +3787,12 @@ async function createServer() {
       return true;
     });
     if (sortMode !== 'latest') {
-      visible.sort((a, b) => computeFeedEngagementScore(b, nowMs) - computeFeedEngagementScore(a, nowMs));
+      const affinity = buildActorAffinity(actorKey);
+      visible.sort(
+        (a, b) =>
+          computePersonalizedFeedScore(b, actorKey, nowMs, affinity) -
+          computePersonalizedFeedScore(a, actorKey, nowMs, affinity)
+      );
     }
     const rawLimit = Number(req.query.limit);
     const rawOffset = Number(req.query.offset);
@@ -3668,6 +3820,11 @@ async function createServer() {
     if (!rawAuthUser) {
       return res.status(401).json({
         error: 'Veuillez vous connecter avant de publier une vidéo.',
+      });
+    }
+    if (rawAuthUser.role !== 'owner' && isCreatorSuspended(rawAuthUser.handle)) {
+      return res.status(403).json({
+        error: 'Votre compte est actuellement suspendu et ne peut pas publier.',
       });
     }
     const authUser = enrichSessionUser(rawAuthUser);
@@ -4157,27 +4314,45 @@ async function createServer() {
         error: 'Connectez-vous pour publier un commentaire.',
       });
     }
+    if (authUser.role !== 'owner' && isCreatorSuspended(authUser.handle)) {
+      return res.status(403).json({
+        error: 'Votre compte est suspendu et ne peut pas commenter.',
+      });
+    }
     const text =
       typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 400) : '';
     if (!text) {
       return res.status(400).json({ error: 'Commentaire vide.' });
     }
+    const rawParentId =
+      typeof req.body?.parentId === 'string' ? req.body.parentId.trim().slice(0, 64) : '';
+    const existingTarget = cachedFeed.find((v) => v.id === id);
+    if (!existingTarget) {
+      return res.status(404).json({ error: 'Vidéo introuvable.' });
+    }
+    const parentComment = rawParentId
+      ? existingTarget.comments.find((c) => c.id === rawParentId)
+      : undefined;
+    const replyToHandle =
+      typeof req.body?.replyToHandle === 'string' && req.body.replyToHandle.trim().startsWith('@')
+        ? req.body.replyToHandle.trim().slice(0, 50)
+        : parentComment?.authorHandle;
+
     let updatedVideo: VideoPost | null = null;
+    const newComment = {
+      id: `c-${crypto.randomUUID().slice(0, 10)}`,
+      authorHandle: authUser.handle,
+      text,
+      timeAgo: 'à l’instant',
+      likes: 0,
+      ...(parentComment ? { parentId: parentComment.id, replyToHandle } : {}),
+    };
     const nextFeed = cachedFeed.map((v) => {
       if (v.id !== id) return v;
       updatedVideo = {
         ...v,
         commentsCount: v.commentsCount + 1,
-        comments: [
-          {
-            id: `c-${crypto.randomUUID().slice(0, 10)}`,
-            authorHandle: authUser.handle,
-            text,
-            timeAgo: 'à l’instant',
-            likes: 0,
-          },
-          ...v.comments,
-        ],
+        comments: [newComment, ...v.comments],
       };
       return updatedVideo;
     });
@@ -4186,13 +4361,23 @@ async function createServer() {
     }
     const savedCommentVideo = updatedVideo as VideoPost;
     saveFeedToDisk(nextFeed);
-    pushRealNotification({
-      targetHandle: savedCommentVideo.authorHandle,
-      actor: authUser,
-      kind: 'comment',
-      videoId: id,
-      message: `a commenté : « ${text.slice(0, 60)} »`,
-    });
+    if (parentComment && parentComment.authorHandle.toLowerCase() !== authUser.handle.toLowerCase()) {
+      pushRealNotification({
+        targetHandle: parentComment.authorHandle,
+        actor: authUser,
+        kind: 'comment',
+        videoId: id,
+        message: `a répondu à votre commentaire : « ${text.slice(0, 60)} »`,
+      });
+    } else {
+      pushRealNotification({
+        targetHandle: savedCommentVideo.authorHandle,
+        actor: authUser,
+        kind: 'comment',
+        videoId: id,
+        message: `a commenté : « ${text.slice(0, 60)} »`,
+      });
+    }
     wsBroadcastAll({
       type: 'feed:counts',
       id,
@@ -4230,7 +4415,9 @@ async function createServer() {
     let updatedVideo: VideoPost | null = null;
     const nextFeed = cachedFeed.map((v) => {
       if (v.id !== id) return v;
-      const nextComments = v.comments.filter((c) => c.id !== commentId);
+      const nextComments = v.comments.filter(
+        (c) => c.id !== commentId && c.parentId !== commentId
+      );
       updatedVideo = {
         ...v,
         commentsCount: Math.max(0, nextComments.length),
@@ -5625,6 +5812,24 @@ async function createServer() {
 
       if (type === 'live:start') {
         if (!client.user) return;
+        if (client.user.role !== 'owner' && !cachedPlatformRules.allowLiveStreaming) {
+          ws.send(
+            JSON.stringify({
+              type: 'live:error',
+              error: 'Les LIVE sont temporairement désactivés par l’administration NEXORA.',
+            })
+          );
+          return;
+        }
+        if (client.user.role !== 'owner' && isCreatorSuspended(client.user.handle)) {
+          ws.send(
+            JSON.stringify({
+              type: 'live:error',
+              error: 'Votre compte est suspendu et ne peut pas démarrer de LIVE.',
+            })
+          );
+          return;
+        }
         const enrichedHost = enrichSessionUser(client.user);
         leaveCurrentRoom(clientId);
         const roomId = `live-${crypto.randomUUID().slice(0, 10)}`;
@@ -6350,6 +6555,454 @@ async function createServer() {
       if (unique.includes(actor)) joinedIds.push(cid);
     }
     return res.json({ ok: true, contestId, joined, joinedIds, counts });
+  });
+
+  // Public read of NEXORA platform rules & upload limits
+  app.get('/api/rules', (_req, res) => {
+    return res.json(cachedPlatformRules);
+  });
+
+  // Real user reporting endpoint (video, comment, or user)
+  app.post('/api/reports', (req, res) => {
+    const authUser = getAuthUser(req);
+    const reporterHandle = authUser ? authUser.handle : getActorKey(req, null);
+    const targetTypeRaw = typeof req.body?.targetType === 'string' ? req.body.targetType : 'video';
+    const targetType: 'video' | 'comment' | 'user' =
+      targetTypeRaw === 'comment' || targetTypeRaw === 'user' ? targetTypeRaw : 'video';
+    const targetId =
+      typeof req.body?.targetId === 'string' ? req.body.targetId.trim().slice(0, 80) : '';
+    const reason =
+      typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 120) : '';
+    const details =
+      typeof req.body?.details === 'string' ? req.body.details.trim().slice(0, 400) : '';
+
+    if (!targetId || !reason) {
+      return res.status(400).json({ error: 'Cible et motif de signalement requis.' });
+    }
+
+    let targetHandle =
+      typeof req.body?.targetHandle === 'string' ? req.body.targetHandle.trim().slice(0, 60) : '';
+    let targetPreview =
+      typeof req.body?.targetPreview === 'string' ? req.body.targetPreview.trim().slice(0, 140) : '';
+
+    if (targetType === 'video') {
+      const vid = cachedFeed.find((v) => v.id === targetId);
+      if (vid) {
+        targetHandle = vid.authorHandle;
+        targetPreview = (vid.description || vid.title || 'Publication').slice(0, 140);
+      }
+    }
+
+    // Deduplicate same open report from the same reporter
+    const dup = cachedReports.find(
+      (r) =>
+        r.status === 'open' &&
+        r.targetType === targetType &&
+        r.targetId === targetId &&
+        r.reporterHandle.toLowerCase() === reporterHandle.toLowerCase()
+    );
+    if (dup) {
+      return res.json({ ok: true, report: dup, duplicate: true });
+    }
+
+    const report: StoredContentReport = {
+      id: `rep-${crypto.randomUUID().slice(0, 10)}`,
+      targetType,
+      targetId,
+      targetHandle: targetHandle || '@nexora',
+      targetPreview,
+      reporterHandle,
+      reason,
+      details: details || undefined,
+      status: 'open',
+      createdAt: Date.now(),
+    };
+
+    saveReportsToDisk([report, ...cachedReports]);
+
+    // Auto-hide video when open reports reach the configured threshold
+    if (targetType === 'video' && cachedPlatformRules.autoHideReportThreshold > 0) {
+      const openCount = cachedReports.filter(
+        (r) => r.targetType === 'video' && r.targetId === targetId && r.status === 'open'
+      ).length;
+      if (openCount >= cachedPlatformRules.autoHideReportThreshold) {
+        const nextFeed = cachedFeed.map((v) =>
+          v.id === targetId ? { ...v, isHiddenByAdmin: true } : v
+        );
+        saveFeedToDisk(nextFeed);
+        wsBroadcastAll({ type: 'feed:deleted', id: targetId });
+      }
+    }
+
+    return res.status(201).json({ ok: true, report });
+  });
+
+  // Strict server-side owner guard for all /api/admin/* endpoints
+  function requireOwner(req: express.Request, res: express.Response): ReturnType<typeof getAuthUser> {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      res.status(401).json({ error: 'Authentification administrateur requise.' });
+      return null;
+    }
+    if (authUser.role !== 'owner') {
+      res.status(403).json({ error: 'Accès réservé au propriétaire de NEXORA.' });
+      return null;
+    }
+    return authUser;
+  }
+
+  app.get('/api/admin/overview', (req, res) => {
+    if (!requireOwner(req, res)) return;
+    syncUsersFromDisk();
+    const creatorList = Object.values(cachedUsers.creators);
+    const totalViews = cachedFeed.reduce((sum, v) => sum + (v.viewsCount || 0), 0);
+    return res.json({
+      usersCount: creatorList.length + (cachedUsers.ownerAccount ? 1 : 0),
+      videosCount: cachedFeed.length,
+      hiddenVideosCount: cachedFeed.filter((v) => v.isHiddenByAdmin).length,
+      openReportsCount: cachedReports.filter((r) => r.status === 'open').length,
+      liveRoomsCount: liveRooms.size,
+      suspendedUsersCount: creatorList.filter((u) => u.isSuspended).length,
+      monetizedCreatorsCount: creatorList.filter((u) => u.monetizationEnabled !== false).length,
+      totalViews,
+      ownerBalanceUsd: cachedLedger.totalBalanceUsd || 0,
+      rules: cachedPlatformRules,
+    });
+  });
+
+  app.get('/api/admin/users', (req, res) => {
+    if (!requireOwner(req, res)) return;
+    syncUsersFromDisk();
+    const query = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const postCountByHandle = new Map<string, number>();
+    for (const vid of cachedFeed) {
+      const k = vid.authorHandle.toLowerCase();
+      postCountByHandle.set(k, (postCountByHandle.get(k) || 0) + 1);
+    }
+    const followerCountByHandle = new Map<string, number>();
+    for (const list of Object.values(cachedInteractions.userFollows || {})) {
+      for (const h of list) {
+        const k = h.toLowerCase();
+        followerCountByHandle.set(k, (followerCountByHandle.get(k) || 0) + 1);
+      }
+    }
+
+    const users = Object.values(cachedUsers.creators).map((acct) => {
+      const k = acct.handle.toLowerCase();
+      return {
+        handle: acct.handle,
+        displayName: acct.displayName,
+        email: acct.email,
+        phone: acct.phone,
+        countryCode: acct.countryCode,
+        role: 'creator' as const,
+        authProvider: acct.authProvider || 'local',
+        isVerified: Boolean(acct.isVerified),
+        isProfessional: Boolean(acct.isProfessional),
+        isSuspended: Boolean(acct.isSuspended),
+        monetizationEnabled: acct.monetizationEnabled !== false,
+        videosCount: postCountByHandle.get(k) || 0,
+        followersCount: followerCountByHandle.get(k) || 0,
+        createdAt: acct.createdAt,
+      };
+    });
+
+    if (cachedUsers.ownerAccount) {
+      users.unshift({
+        handle: '@nexora',
+        displayName: cachedUsers.ownerAccount.displayName || 'NEXORA',
+        email: cachedUsers.ownerAccount.email,
+        phone: undefined,
+        countryCode: cachedUsers.ownerAccount.countryCode,
+        role: 'creator' as const,
+        authProvider: 'local',
+        isVerified: true,
+        isProfessional: true,
+        isSuspended: false,
+        monetizationEnabled: true,
+        videosCount: postCountByHandle.get('@nexora') || 0,
+        followersCount: followerCountByHandle.get('@nexora') || 0,
+        createdAt: cachedUsers.ownerAccount.claimedAt,
+      });
+    }
+
+    const finalUsers = users.map((u, idx) =>
+      idx === 0 && cachedUsers.ownerAccount && u.handle === '@nexora'
+        ? { ...u, role: 'owner' as const }
+        : u
+    );
+
+    const filtered = query
+      ? finalUsers.filter(
+          (u) =>
+            u.handle.toLowerCase().includes(query) ||
+            u.displayName.toLowerCase().includes(query) ||
+            (u.email || '').toLowerCase().includes(query)
+        )
+      : finalUsers;
+
+    return res.json(filtered);
+  });
+
+  app.patch('/api/admin/users/:handle', (req, res) => {
+    if (!requireOwner(req, res)) return;
+    syncUsersFromDisk();
+    const rawHandle = decodeURIComponent(req.params.handle).trim().toLowerCase();
+    if (!rawHandle || rawHandle === '@nexora') {
+      return res.status(400).json({ error: 'Impossible de modifier le compte propriétaire.' });
+    }
+    const entry = Object.entries(cachedUsers.creators).find(
+      ([, c]) => c.handle.toLowerCase() === rawHandle
+    );
+    if (!entry) {
+      return res.status(404).json({ error: 'Utilisateur introuvable.' });
+    }
+    const [key, acct] = entry;
+    const updated: StoredUserAccount = {
+      ...acct,
+      isSuspended:
+        typeof req.body?.isSuspended === 'boolean' ? req.body.isSuspended : acct.isSuspended,
+      isVerified:
+        typeof req.body?.isVerified === 'boolean' ? req.body.isVerified : acct.isVerified,
+      monetizationEnabled:
+        typeof req.body?.monetizationEnabled === 'boolean'
+          ? req.body.monetizationEnabled
+          : acct.monetizationEnabled,
+    };
+    cachedUsers.creators[key] = updated;
+    saveUsersToDisk(cachedUsers);
+
+    // Sync verified flag onto existing posts by this author
+    if (typeof req.body?.isVerified === 'boolean') {
+      const nextFeed = cachedFeed.map((v) =>
+        v.authorHandle.toLowerCase() === rawHandle
+          ? { ...v, authorVerified: updated.isVerified }
+          : v
+      );
+      saveFeedToDisk(nextFeed);
+    }
+
+    return res.json({
+      ok: true,
+      user: {
+        handle: updated.handle,
+        displayName: updated.displayName,
+        email: updated.email,
+        phone: updated.phone,
+        countryCode: updated.countryCode,
+        role: 'creator',
+        isVerified: Boolean(updated.isVerified),
+        isProfessional: Boolean(updated.isProfessional),
+        isSuspended: Boolean(updated.isSuspended),
+        monetizationEnabled: updated.monetizationEnabled !== false,
+      },
+    });
+  });
+
+  app.get('/api/admin/videos', (req, res) => {
+    if (!requireOwner(req, res)) return;
+    const filter = typeof req.query.filter === 'string' ? req.query.filter : 'all';
+    const openReportsByVideo = new Map<string, number>();
+    for (const r of cachedReports) {
+      if (r.targetType === 'video' && r.status === 'open') {
+        openReportsByVideo.set(r.targetId, (openReportsByVideo.get(r.targetId) || 0) + 1);
+      }
+    }
+    let list = cachedFeed.map((v) => ({
+      id: v.id,
+      authorName: v.authorName,
+      authorHandle: v.authorHandle,
+      description: v.description,
+      imageUrl: v.imageUrl,
+      videoUrl: v.videoUrl,
+      visibility: v.visibility || 'everyone',
+      isHiddenByAdmin: Boolean(v.isHiddenByAdmin),
+      likesCount: v.likesCount,
+      commentsCount: v.commentsCount,
+      viewsCount: v.viewsCount,
+      sharesCount: v.sharesCount,
+      createdAt: v.createdAt || 0,
+      openReportsCount: openReportsByVideo.get(v.id) || 0,
+    }));
+    if (filter === 'reported') {
+      list = list.filter((v) => v.openReportsCount > 0);
+    } else if (filter === 'hidden') {
+      list = list.filter((v) => v.isHiddenByAdmin);
+    } else if (filter === 'private') {
+      list = list.filter((v) => v.visibility === 'private');
+    }
+    return res.json(list);
+  });
+
+  app.patch('/api/admin/videos/:id', (req, res) => {
+    if (!requireOwner(req, res)) return;
+    const id = req.params.id;
+    const existing = cachedFeed.find((v) => v.id === id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Publication introuvable.' });
+    }
+    const nextHidden =
+      typeof req.body?.isHiddenByAdmin === 'boolean'
+        ? req.body.isHiddenByAdmin
+        : existing.isHiddenByAdmin;
+    const nextFeed = cachedFeed.map((v) =>
+      v.id === id ? { ...v, isHiddenByAdmin: nextHidden } : v
+    );
+    saveFeedToDisk(nextFeed);
+    if (nextHidden) {
+      wsBroadcastAll({ type: 'feed:deleted', id });
+    }
+    return res.json({ ok: true, id, isHiddenByAdmin: Boolean(nextHidden) });
+  });
+
+  app.delete('/api/admin/videos/:id', (req, res) => {
+    if (!requireOwner(req, res)) return;
+    const id = req.params.id;
+    const existing = cachedFeed.find((v) => v.id === id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Publication introuvable.' });
+    }
+    removeUploadedMediaFile(existing.videoUrl);
+    removeUploadedMediaFile(existing.imageUrl);
+    removeUploadedMediaFile(existing.thumbnailUrl);
+    saveFeedToDisk(cachedFeed.filter((v) => v.id !== id));
+    delete cachedInteractions.likedBy[id];
+    delete cachedInteractions.bookmarkedBy[id];
+    delete cachedInteractions.followedBy[id];
+    if (cachedInteractions.viewedBy) delete cachedInteractions.viewedBy[id];
+    saveInteractionsToDisk(cachedInteractions);
+    wsBroadcastAll({ type: 'feed:deleted', id });
+    return res.json({ ok: true, deletedId: id });
+  });
+
+  app.get('/api/admin/reports', (req, res) => {
+    if (!requireOwner(req, res)) return;
+    return res.json(cachedReports);
+  });
+
+  app.patch('/api/admin/reports/:id', (req, res) => {
+    if (!requireOwner(req, res)) return;
+    syncUsersFromDisk();
+    const id = req.params.id;
+    const report = cachedReports.find((r) => r.id === id);
+    if (!report) {
+      return res.status(404).json({ error: 'Signalement introuvable.' });
+    }
+    const statusRaw = typeof req.body?.status === 'string' ? req.body.status : 'resolved';
+    const nextStatus: StoredContentReport['status'] =
+      statusRaw === 'open' ||
+      statusRaw === 'reviewed' ||
+      statusRaw === 'resolved' ||
+      statusRaw === 'dismissed'
+        ? statusRaw
+        : 'resolved';
+    const action = typeof req.body?.action === 'string' ? req.body.action : '';
+
+    let actionTaken = report.actionTaken || '';
+    if (action === 'hide_video' && report.targetType === 'video') {
+      saveFeedToDisk(
+        cachedFeed.map((v) =>
+          v.id === report.targetId ? { ...v, isHiddenByAdmin: true } : v
+        )
+      );
+      wsBroadcastAll({ type: 'feed:deleted', id: report.targetId });
+      actionTaken = 'Vidéo masquée';
+    } else if (action === 'delete_video' && report.targetType === 'video') {
+      const targetVid = cachedFeed.find((v) => v.id === report.targetId);
+      if (targetVid) {
+        removeUploadedMediaFile(targetVid.videoUrl);
+        removeUploadedMediaFile(targetVid.imageUrl);
+        removeUploadedMediaFile(targetVid.thumbnailUrl);
+        saveFeedToDisk(cachedFeed.filter((v) => v.id !== report.targetId));
+        wsBroadcastAll({ type: 'feed:deleted', id: report.targetId });
+      }
+      actionTaken = 'Vidéo supprimée';
+    } else if (action === 'suspend_author') {
+      const hLower = report.targetHandle.toLowerCase();
+      if (hLower !== '@nexora') {
+        const entry = Object.entries(cachedUsers.creators).find(
+          ([, c]) => c.handle.toLowerCase() === hLower
+        );
+        if (entry) {
+          cachedUsers.creators[entry[0]] = { ...entry[1], isSuspended: true };
+          saveUsersToDisk(cachedUsers);
+          actionTaken = 'Auteur suspendu';
+        }
+      }
+    }
+
+    const updatedReport: StoredContentReport = {
+      ...report,
+      status: nextStatus,
+      actionTaken: actionTaken || undefined,
+      resolvedAt: nextStatus === 'open' ? undefined : Date.now(),
+    };
+    saveReportsToDisk(
+      cachedReports.map((r) => (r.id === id ? updatedReport : r))
+    );
+    return res.json({ ok: true, report: updatedReport });
+  });
+
+  app.get('/api/admin/rules', (req, res) => {
+    if (!requireOwner(req, res)) return;
+    return res.json(cachedPlatformRules);
+  });
+
+  app.put('/api/admin/rules', (req, res) => {
+    if (!requireOwner(req, res)) return;
+    const body = req.body || {};
+    const clamp = (val: unknown, min: number, max: number, fallback: number) => {
+      const n = Number(val);
+      return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : fallback;
+    };
+    const nextRules: StoredPlatformRules = {
+      communityRules:
+        typeof body.communityRules === 'string' && body.communityRules.trim()
+          ? body.communityRules.trim().slice(0, 4000)
+          : cachedPlatformRules.communityRules,
+      allowRegistrations:
+        typeof body.allowRegistrations === 'boolean'
+          ? body.allowRegistrations
+          : cachedPlatformRules.allowRegistrations,
+      allowLiveStreaming:
+        typeof body.allowLiveStreaming === 'boolean'
+          ? body.allowLiveStreaming
+          : cachedPlatformRules.allowLiveStreaming,
+      autoHideReportThreshold: clamp(
+        body.autoHideReportThreshold,
+        0,
+        50,
+        cachedPlatformRules.autoHideReportThreshold
+      ),
+      maxVideoDurationSec: clamp(
+        body.maxVideoDurationSec,
+        15,
+        600,
+        cachedPlatformRules.maxVideoDurationSec
+      ),
+      maxUploadMb: clamp(body.maxUploadMb, 10, 200, cachedPlatformRules.maxUploadMb),
+      monetizationMinFollowers: clamp(
+        body.monetizationMinFollowers,
+        0,
+        1_000_000,
+        cachedPlatformRules.monetizationMinFollowers
+      ),
+      monetizationMinViews: clamp(
+        body.monetizationMinViews,
+        0,
+        10_000_000,
+        cachedPlatformRules.monetizationMinViews
+      ),
+      creatorRevenueSharePct: clamp(
+        body.creatorRevenueSharePct,
+        10,
+        95,
+        cachedPlatformRules.creatorRevenueSharePct
+      ),
+      updatedAt: Date.now(),
+    };
+    savePlatformRulesToDisk(nextRules);
+    return res.json({ ok: true, rules: nextRules });
   });
 
   httpServer.on('upgrade', (req, socket, head) => {
