@@ -19,17 +19,13 @@ import {
   Grid3X3,
   Heart,
   Loader2,
-  Lock,
   LogIn,
   LogOut,
   Megaphone,
-  Menu,
   MessageCircle,
   MoreHorizontal,
-  Play,
   Plus,
   QrCode,
-  Repeat2,
   Search,
   Settings,
   Settings2,
@@ -40,7 +36,6 @@ import {
   Trash2,
   UserCheck,
   UserMinus,
-  UserPlus,
   Users,
   Wallet,
   X,
@@ -55,6 +50,21 @@ import {
   VideoPost,
 } from '../types/nexora';
 import { NexoraAvatarCrest, VerifiedBadge } from './NexoraLogo';
+import {
+  TTBookmarkIcon,
+  TTCalendarIcon,
+  TTCarouselStackIcon,
+  TTDraftStackIcon,
+  TTHeartIcon,
+  TTLockIcon,
+  TTMenuLinesIcon,
+  TTPencilEditIcon,
+  TTPlayOutlineIcon,
+  TTRepostIcon,
+  TTStudioBadgeIcon,
+  TTUserPlusIcon,
+  TTVideosSortIcon,
+} from './TikTokIcons';
 import { useBackHandler } from '../utils/backNavigation';
 import {
   buildAdaptiveMediaUrl,
@@ -79,6 +89,7 @@ interface ProfileViewProps {
   people?: CreatorDirectoryItem[];
   ownerLedger?: OwnerLedgerState;
   isAuthenticated: boolean;
+  unreadNotificationsCount?: number;
   onOpenStudio: () => void;
   onOpenVideoAnalytics?: (videoId: string) => void;
   onOpenRewards?: () => void;
@@ -115,6 +126,7 @@ export function ProfileView({
   people = [],
   ownerLedger,
   isAuthenticated,
+  unreadNotificationsCount = 0,
   onOpenStudio,
   onOpenVideoAnalytics,
   onOpenRewards,
@@ -388,20 +400,44 @@ export function ProfileView({
 
   return (
     <div className="min-h-dvh bg-white text-neutral-950 pb-24 lg:pb-12">
-      {/* Exact TikTok Video Top Header (2:01): [Edit Pencil]    [UserPlus] [Menu] */}
+      {/* Top Header matching reference screenshot: [Edit]   NEXORA [9+]   [Calendar] [UserPlus] [Menu] */}
       <header className="sticky top-0 z-20 bg-white pt-[env(safe-area-inset-top)]">
-        <div className="max-w-4xl mx-auto h-12 px-3 sm:px-4 flex items-center justify-between gap-2">
+        <div className="relative max-w-4xl mx-auto h-12 px-2.5 sm:px-4 flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={openEditProfileModal}
             aria-label="Modifier le profil"
             title="Modifier le profil"
-            className="w-9 h-9 flex items-center justify-center rounded-full hover:bg-neutral-100 transition-colors cursor-pointer shrink-0"
+            className="w-10 h-10 flex items-center justify-center rounded-full hover:bg-neutral-100 transition-colors cursor-pointer shrink-0 text-neutral-950"
           >
-            <Edit3 className="w-[19px] h-[19px] text-neutral-950" strokeWidth={2} />
+            <TTPencilEditIcon className="w-[22px] h-[22px]" />
           </button>
 
-          <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={onSwitchAccount}
+            className="absolute left-1/2 -translate-x-1/2 inline-flex items-center gap-1.5 max-w-[46%] cursor-pointer hover:opacity-80"
+          >
+            <span className="font-display font-extrabold text-[17.5px] tracking-tight text-neutral-950 truncate">
+              NEXORA
+            </span>
+            {unreadNotificationsCount > 0 && (
+              <span className="min-w-[26px] h-[19px] px-1.5 rounded-full bg-[#FE2C55] text-white text-[11px] font-bold flex items-center justify-center leading-none tabular-nums shrink-0">
+                {unreadNotificationsCount > 9 ? '9+' : String(unreadNotificationsCount)}
+              </span>
+            )}
+          </button>
+
+          <div className="flex items-center gap-0.5 shrink-0 text-neutral-950">
+            <button
+              type="button"
+              onClick={onOpenStudio}
+              aria-label="NEXORA Studio"
+              title="NEXORA Studio"
+              className="w-9 h-9 flex items-center justify-center rounded-full hover:bg-neutral-100 transition-colors cursor-pointer"
+            >
+              <TTCalendarIcon className="w-[22px] h-[22px]" />
+            </button>
             <button
               type="button"
               onClick={() => setSocialModalTab('discover')}
@@ -409,7 +445,7 @@ export function ProfileView({
               title="Découvrir des amis"
               className="w-9 h-9 flex items-center justify-center rounded-full hover:bg-neutral-100 transition-colors cursor-pointer"
             >
-              <UserPlus className="w-[20px] h-[20px] text-neutral-950" strokeWidth={2} />
+              <TTUserPlusIcon className="w-[22px] h-[22px]" />
             </button>
             <button
               type="button"
@@ -418,7 +454,7 @@ export function ProfileView({
               title="Menu du profil"
               className="w-9 h-9 flex items-center justify-center rounded-full hover:bg-neutral-100 transition-colors cursor-pointer"
             >
-              <Menu className="w-[22px] h-[22px] text-neutral-950" strokeWidth={2} />
+              <TTMenuLinesIcon className="w-[22px] h-[22px]" />
             </button>
           </div>
         </div>
@@ -541,14 +577,14 @@ export function ProfileView({
           </p>
         )}
 
-        {/* Compact Studio & Profile action pills matching 2:02 */}
+        {/* Outlined NEXORA Studio pill & compact profile actions */}
         <div className="flex flex-wrap items-center gap-2 pt-0.5">
           <button
             type="button"
             onClick={onOpenStudio}
-            className="h-8 px-3 rounded-lg bg-[#F1F1F2] hover:bg-neutral-200 text-neutral-950 text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+            className="h-8 px-3.5 rounded-full bg-white hover:bg-neutral-50 border border-neutral-200 text-neutral-950 text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
           >
-            <BarChart3 className="w-3.5 h-3.5 text-[#FE2C55]" />
+            <TTStudioBadgeIcon className="w-[17px] h-[17px] shrink-0" />
             <span>NEXORA Studio</span>
           </button>
 
@@ -558,7 +594,7 @@ export function ProfileView({
             className="h-8 px-3 rounded-lg bg-[#F1F1F2] hover:bg-neutral-200 text-neutral-950 text-[12.5px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
           >
             <Share2 className="w-3.5 h-3.5" />
-            <span>Partager le profil</span>
+            <span>Partager</span>
           </button>
 
           <button
@@ -591,7 +627,7 @@ export function ProfileView({
           )}
         </div>
 
-        {/* Circular Story Highlights Strip (left-aligned like 2:02) */}
+        {/* Squircle Story Highlights Strip matching reference screenshot */}
         {(userStories.length > 0 || !isOwnerAccount) && (
           <div className="w-full flex items-start justify-start gap-4 overflow-x-auto no-scrollbar pt-1">
             <button
@@ -599,10 +635,10 @@ export function ProfileView({
               onClick={onAddStoryClick}
               className="flex flex-col items-center gap-1.5 shrink-0 cursor-pointer"
             >
-              <span className="w-15 h-15 rounded-full bg-neutral-50 border border-dashed border-neutral-300 flex items-center justify-center hover:bg-neutral-100 transition-colors">
-                <Plus className="w-5 h-5 text-neutral-700" />
+              <span className="w-16 h-16 rounded-[20px] bg-white border border-neutral-200 flex items-center justify-center hover:bg-neutral-50 transition-colors">
+                <Plus className="w-6 h-6 text-neutral-950" strokeWidth={2.2} />
               </span>
-              <span className="text-[11px] font-medium text-neutral-600">
+              <span className="text-[11.5px] font-medium text-neutral-800">
                 Nouveau
               </span>
             </button>
@@ -614,8 +650,8 @@ export function ProfileView({
                 onClick={() => onOpenStory(st.id)}
                 className="flex flex-col items-center gap-1.5 shrink-0 cursor-pointer"
               >
-                <span className="w-15 h-15 rounded-full p-[2px] bg-gradient-to-tr from-[#20D5EC] to-[#FE2C55] flex items-center justify-center overflow-hidden">
-                  <span className="w-full h-full rounded-full overflow-hidden bg-neutral-900 border-2 border-white flex items-center justify-center">
+                <span className="w-16 h-16 rounded-[20px] p-[3px] border border-neutral-200 bg-white flex items-center justify-center overflow-hidden">
+                  <span className="w-full h-full rounded-[16px] overflow-hidden bg-neutral-900 flex items-center justify-center">
                     {st.imageUrl ? (
                       <img
                         src={st.imageUrl}
@@ -637,7 +673,7 @@ export function ProfileView({
                     )}
                   </span>
                 </span>
-                <span className="text-[11px] font-medium text-neutral-700 max-w-[60px] truncate">
+                <span className="text-[11.5px] font-medium text-neutral-800 max-w-[68px] truncate">
                   {st.textOverlay || 'Temps fort'}
                 </span>
               </button>
@@ -725,15 +761,15 @@ export function ProfileView({
         </div>
       )}
 
-      {/* 5-icon Sub-navigation Tabs matching EXACT video (2:01): Vidéos, Privées, Rediffusions, Favoris, J'aime */}
-      <div className="border-b border-neutral-200 bg-white sticky top-12 z-10">
+      {/* 5-icon Sub-navigation Tabs with authentic vector drawings & short underline */}
+      <div className="border-b border-neutral-200/80 bg-white sticky top-12 z-10">
         <div className="max-w-4xl mx-auto grid grid-cols-5">
           {[
-            { id: 'videos' as ProfileSubTab, label: 'Vidéos', icon: Grid3X3 },
-            { id: 'drafts' as ProfileSubTab, label: 'Privées', icon: Lock },
-            { id: 'reposted' as ProfileSubTab, label: 'Rediffusions', icon: Repeat2 },
-            { id: 'saved' as ProfileSubTab, label: 'Favoris', icon: Bookmark },
-            { id: 'liked' as ProfileSubTab, label: "J'aime", icon: Heart },
+            { id: 'videos' as ProfileSubTab, label: 'Vidéos', icon: TTVideosSortIcon, wide: true },
+            { id: 'drafts' as ProfileSubTab, label: 'Privées', icon: TTLockIcon, wide: false },
+            { id: 'reposted' as ProfileSubTab, label: 'Rediffusions', icon: TTRepostIcon, wide: false },
+            { id: 'saved' as ProfileSubTab, label: 'Favoris', icon: TTBookmarkIcon, wide: false },
+            { id: 'liked' as ProfileSubTab, label: "J'aime", icon: TTHeartIcon, wide: false },
           ].map((tab) => {
             const Icon = tab.icon;
             const active = subTab === tab.id;
@@ -743,28 +779,32 @@ export function ProfileView({
                 type="button"
                 aria-label={tab.label}
                 onClick={() => setSubTab(tab.id)}
-                className={`h-11 flex items-center justify-center border-b-2 transition-colors cursor-pointer ${
-                  active
-                    ? 'border-neutral-950 text-neutral-950'
-                    : 'border-transparent text-neutral-400 hover:text-neutral-700'
+                className={`relative h-11 flex items-center justify-center transition-colors cursor-pointer ${
+                  active ? 'text-neutral-950' : 'text-neutral-400 hover:text-neutral-700'
                 }`}
               >
-                <Icon className="w-5 h-5" />
+                <Icon
+                  className={tab.wide ? 'w-7 h-6' : 'w-[22px] h-[22px]'}
+                  active={active}
+                />
+                {active && (
+                  <span className="absolute bottom-0 left-1/2 -translate-x-1/2 w-11 h-[2.5px] rounded-full bg-neutral-950" />
+                )}
               </button>
             );
           })}
         </div>
       </div>
 
-      {/* Content Grid — exact TikTok 3:4 tight grid */}
-      <div className="max-w-4xl mx-auto p-0.5 sm:p-4">
+      {/* Content Grid — tight edge-to-edge 3:4 grid matching reference screenshot */}
+      <div className="max-w-4xl mx-auto p-0 sm:p-4">
         {subTab === 'drafts' ? (
           myPrivateVideos.length === 0 && drafts.length === 0 ? (
             <div className="py-16 text-center text-sm text-neutral-500">
               Aucune vidéo privée ou brouillon enregistré.
             </div>
           ) : (
-            <div className="grid grid-cols-3 gap-0.5 sm:gap-2">
+            <div className="grid grid-cols-3 gap-[1.5px] sm:gap-2">
               {myPrivateVideos.map((vid) => {
                 const videoSrc = vid.videoUrl || vid.videoDataUrl;
                 return (
@@ -801,11 +841,11 @@ export function ProfileView({
                       )}
                       <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/25" />
                       <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/70 text-[10px] font-bold text-white inline-flex items-center gap-1">
-                        <Lock className="w-2.5 h-2.5" />
+                        <TTLockIcon className="w-2.5 h-2.5" />
                         Privée
                       </span>
                       <div className="absolute bottom-1.5 left-2 flex items-center gap-1 text-white text-[12px] font-semibold tabular-nums drop-shadow">
-                        <Play className="w-3.5 h-3.5 fill-white" />
+                        <TTPlayOutlineIcon className="w-3.5 h-3.5" />
                         <span>{formatViews(vid.viewsCount)}</span>
                       </div>
                     </button>
@@ -815,7 +855,7 @@ export function ProfileView({
               {drafts.map((draft) => (
                 <div
                   key={draft.id}
-                  className="relative aspect-[3/4] bg-neutral-900 rounded-md sm:rounded-xl overflow-hidden text-left group"
+                  className="relative aspect-[3/4] bg-neutral-900 sm:rounded-xl overflow-hidden text-left group"
                 >
                   <button
                     type="button"
@@ -864,7 +904,7 @@ export function ProfileView({
               ))}
             </div>
           )
-        ) : displayedVideos.length === 0 ? (
+        ) : displayedVideos.length === 0 && !(subTab === 'videos' && drafts.length > 0) ? (
           <div className="py-16 text-center text-sm text-neutral-500">
             {subTab === 'reposted'
               ? 'Aucune vidéo rediffusée pour le moment.'
@@ -875,9 +915,63 @@ export function ProfileView({
                   : 'Aucune vidéo publiée pour le moment.'}
           </div>
         ) : (
-          <div className="grid grid-cols-3 gap-0.5 sm:gap-2">
+          <div className="grid grid-cols-3 gap-[1.5px] sm:gap-2">
+            {subTab === 'videos' && drafts.length > 0 && (() => {
+              const firstDraft = drafts[0];
+              return (
+                <button
+                  type="button"
+                  onClick={() => setSubTab('drafts')}
+                  className="relative aspect-[3/4] bg-neutral-900 sm:rounded-lg overflow-hidden text-left cursor-pointer group"
+                >
+                  {firstDraft.imageUrl ? (
+                    <img
+                      src={firstDraft.imageUrl}
+                      alt="Brouillons"
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      className="w-full h-full object-cover object-center opacity-85 group-hover:scale-[1.03] transition-transform duration-300"
+                    />
+                  ) : firstDraft.videoUrl ? (
+                    <video
+                      src={firstDraft.videoUrl}
+                      muted
+                      preload="none"
+                      playsInline
+                      className="w-full h-full object-cover object-center opacity-85"
+                    />
+                  ) : firstDraft.svgMarkup ? (
+                    <div
+                      className="w-full h-full flex items-center justify-center bg-neutral-950 p-2 opacity-85"
+                      dangerouslySetInnerHTML={{
+                        __html: DOMPurify.sanitize(firstDraft.svgMarkup, {
+                          USE_PROFILES: { svg: true },
+                        }),
+                      }}
+                    />
+                  ) : (
+                    <div className="w-full h-full bg-neutral-800 flex items-center justify-center p-2 text-white/80 text-xs font-semibold text-center">
+                      {firstDraft.description || 'Brouillons'}
+                    </div>
+                  )}
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/10 to-black/45" />
+                  <span className="absolute top-1.5 left-2 text-white text-[12px] font-bold drop-shadow">
+                    Brouillons: {drafts.length}
+                  </span>
+                  <div className="absolute bottom-1.5 left-2 flex items-center gap-1 text-white text-[11.5px] font-semibold tabular-nums drop-shadow">
+                    <TTDraftStackIcon className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {firstDraft.durationSec > 0
+                        ? `${Math.floor(firstDraft.durationSec / 60)}:${String(firstDraft.durationSec % 60).padStart(2, '0')}`
+                        : firstDraft.mode}
+                    </span>
+                  </div>
+                </button>
+              );
+            })()}
             {displayedVideos.map((vid) => {
               const videoSrc = vid.videoUrl || vid.videoDataUrl;
+              const isPhotoTile = Boolean(vid.imageUrl && !videoSrc);
               const manageable = subTab === 'videos' && canManageVideo(vid);
               return (
                 <div
@@ -924,6 +1018,15 @@ export function ProfileView({
 
                     <div className="absolute inset-0 bg-gradient-to-t from-black/75 via-transparent to-black/20" />
 
+                    {isPhotoTile && (
+                      <span
+                        aria-hidden="true"
+                        className="absolute top-2 right-2 text-white drop-shadow"
+                      >
+                        <TTCarouselStackIcon className="w-[17px] h-[17px]" />
+                      </span>
+                    )}
+
                     {vid.durationSec >= 60 && (
                       <span className="absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/65 backdrop-blur-xs text-[10px] font-semibold text-white inline-flex items-center gap-1 tabular-nums">
                         {Math.floor(vid.durationSec / 60)}:{String(vid.durationSec % 60).padStart(2, '0')}
@@ -931,12 +1034,12 @@ export function ProfileView({
                     )}
 
                     <div className="absolute bottom-1.5 left-2 flex items-center gap-1 text-white text-[12px] font-semibold tabular-nums drop-shadow">
-                      <Play className="w-3.5 h-3.5 fill-white" />
+                      <TTPlayOutlineIcon className="w-3.5 h-3.5" />
                       <span>{formatViews(vid.viewsCount)}</span>
                     </div>
                   </button>
 
-                  {/* Single clean ⋯ menu button instead of 3 cramped overlays */}
+                  {/* Single clean ⋯ menu button (shifted to bottom-right on photo tiles so carousel icon stays visible) */}
                   {manageable && (
                     <button
                       type="button"
@@ -945,7 +1048,9 @@ export function ProfileView({
                         setManageMenuVideo(vid);
                       }}
                       aria-label="Gérer cette vidéo"
-                      className="absolute top-1.5 right-1.5 z-10 w-7 h-7 rounded-full bg-black/55 hover:bg-black/80 backdrop-blur-xs text-white flex items-center justify-center cursor-pointer transition-colors"
+                      className={`absolute ${
+                        isPhotoTile ? 'bottom-1.5 right-1.5' : 'top-1.5 right-1.5'
+                      } z-10 w-7 h-7 rounded-full bg-black/55 hover:bg-black/80 backdrop-blur-xs text-white flex items-center justify-center cursor-pointer transition-colors`}
                     >
                       <MoreHorizontal className="w-4 h-4" />
                     </button>

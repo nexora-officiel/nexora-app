@@ -2408,6 +2408,7 @@ export default function App() {
               people={people}
               ownerLedger={ownerLedger}
               isAuthenticated={isAuthenticated}
+              unreadNotificationsCount={unreadNotificationsCount}
               onOpenStudio={() => {
                 setStudioInitialPanel('overview');
                 setStudioInitialVideoId(null);

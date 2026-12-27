@@ -1,6 +1,12 @@
 import React from 'react';
-import { Home, MessageCircle, Plus, User, Users, Wallet } from 'lucide-react';
+import { Plus, Wallet } from 'lucide-react';
 import { AppTab } from '../types/nexora';
+import {
+  TTFriendsIcon,
+  TTHomeIcon,
+  TTMessagesIcon,
+  TTProfileIcon,
+} from './TikTokIcons';
 
 interface BottomNavBarProps {
   activeTab: AppTab;
@@ -53,7 +59,7 @@ export function BottomNavBar({
           onClick={() => onSelectTab('home')}
           className={tabClass(activeTab === 'home')}
         >
-          <Home className="w-[21px] h-[21px]" strokeWidth={activeTab === 'home' ? 2.4 : 1.8} />
+          <TTHomeIcon className="w-[24px] h-[24px]" active={activeTab === 'home'} />
           <span className="text-[10.5px] leading-none tracking-tight whitespace-nowrap">
             Accueil
           </span>
@@ -64,7 +70,7 @@ export function BottomNavBar({
           onClick={() => onSelectTab('friends')}
           className={tabClass(activeTab === 'friends')}
         >
-          <Users className="w-[21px] h-[21px]" strokeWidth={activeTab === 'friends' ? 2.4 : 1.8} />
+          <TTFriendsIcon className="w-[24px] h-[24px]" active={activeTab === 'friends'} />
           <span className="text-[10.5px] leading-none tracking-tight whitespace-nowrap">
             Amis
           </span>
@@ -95,16 +101,16 @@ export function BottomNavBar({
               type="button"
               onClick={() => onSelectTab('create')}
               aria-label="Créer une vidéo"
-              className="relative w-[46px] h-[30px] flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+              className="relative w-[48px] h-[31px] flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
             >
-              <span className="absolute left-0 w-[38px] h-[30px] rounded-[9px] bg-[#25F4EE]" />
-              <span className="absolute right-0 w-[38px] h-[30px] rounded-[9px] bg-[#FE2C55]" />
+              <span className="absolute left-0 w-[39px] h-[31px] rounded-[10px] bg-[#25F4EE]" />
+              <span className="absolute right-0 w-[39px] h-[31px] rounded-[10px] bg-[#FE2C55]" />
               <span
-                className={`relative z-10 w-[38px] h-[30px] rounded-[9px] flex items-center justify-center shadow-sm ${
+                className={`relative z-10 w-[39px] h-[31px] rounded-[10px] flex items-center justify-center shadow-xs ${
                   isDarkTheme ? 'bg-white text-black' : 'bg-neutral-950 text-white'
                 }`}
               >
-                <Plus className="w-[19px] h-[19px]" strokeWidth={2.8} />
+                <Plus className="w-[20px] h-[20px]" strokeWidth={3} />
               </span>
             </button>
           )}
@@ -116,12 +122,13 @@ export function BottomNavBar({
           className={`relative ${tabClass(activeTab === 'messages')}`}
         >
           <div className="relative">
-            <MessageCircle
-              className="w-[21px] h-[21px]"
-              strokeWidth={activeTab === 'messages' ? 2.4 : 1.8}
+            <TTMessagesIcon
+              className="w-[24px] h-[24px]"
+              active={activeTab === 'messages'}
+              dark={isDarkTheme}
             />
             {unreadMessagesCount > 0 && (
-              <span className="absolute -top-1.5 -right-2.5 min-w-[18px] h-[16px] px-1 rounded-full bg-[#FE2C55] text-white text-[9.5px] font-bold flex items-center justify-center leading-none tabular-nums">
+              <span className="absolute -top-1.5 -right-3 min-w-[18px] h-[16px] px-1 rounded-full bg-[#FE2C55] text-white text-[9.5px] font-bold flex items-center justify-center leading-none tabular-nums">
                 {badgeText}
               </span>
             )}
@@ -136,7 +143,7 @@ export function BottomNavBar({
           onClick={() => onSelectTab('profile')}
           className={tabClass(isProfileGroup)}
         >
-          <User className="w-[21px] h-[21px]" strokeWidth={isProfileGroup ? 2.4 : 1.8} />
+          <TTProfileIcon className="w-[24px] h-[24px]" active={isProfileGroup} />
           <span className="text-[10.5px] leading-none tracking-tight whitespace-nowrap">
             Profil
           </span>
