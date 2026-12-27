@@ -50,8 +50,43 @@ interface CacheStatsStore {
 
 const objectUrlRegistry = new Map<string, string>();
 const inFlightCacheRequests = new Map<string, Promise<void>>();
+const inFlightImageRequests = new Map<string, Promise<void>>();
 const prefetchedUrls = new Set<string>();
 let activeCdnBaseUrl = '';
+
+// Real EWMA download bandwidth estimator (Mbps) updated from actual image/video fetches
+let measuredThroughputMbps: number | null = null;
+const throughputListeners = new Set<(mbps: number | null) => void>();
+
+export function getMeasuredThroughputMbps(): number | null {
+  return measuredThroughputMbps;
+}
+
+export function subscribeThroughput(listener: (mbps: number | null) => void): () => void {
+  throughputListeners.add(listener);
+  return () => {
+    throughputListeners.delete(listener);
+  };
+}
+
+export function recordMeasuredThroughput(bytes: number, durationMs: number): void {
+  if (!Number.isFinite(bytes) || !Number.isFinite(durationMs)) return;
+  // Require meaningful transfer size (>= 12 KB) and duration (>= 20 ms) to avoid skewed RTT spikes
+  if (bytes < 12 * 1024 || durationMs < 20) return;
+  const mbps = (bytes * 8) / (durationMs * 1000);
+  if (!Number.isFinite(mbps) || mbps <= 0 || mbps > 500) return;
+  measuredThroughputMbps =
+    measuredThroughputMbps === null
+      ? Math.round(mbps * 100) / 100
+      : Math.round((measuredThroughputMbps * 0.65 + mbps * 0.35) * 100) / 100;
+  for (const listener of throughputListeners) {
+    try {
+      listener(measuredThroughputMbps);
+    } catch {
+      // Ignore subscriber errors
+    }
+  }
+}
 
 export function setMediaCdnBaseUrl(rawUrl: string | undefined): void {
   const clean = (rawUrl || '').trim().replace(/\/+$/, '');
@@ -236,6 +271,7 @@ export async function cacheFullMediaInBackground(
       const existing = await cache.match(relKey);
       if (existing) return;
 
+      const startedAt = performance.now();
       const res = await fetch(targetUrl, {
         signal: options.signal,
         credentials: activeCdnBaseUrl ? 'omit' : 'same-origin',
@@ -247,8 +283,10 @@ export async function cacheFullMediaInBackground(
       if (contentLen > cap) return;
 
       const blob = await res.blob();
+      const elapsedMs = performance.now() - startedAt;
       if (blob.size === 0 || blob.size > cap) return;
 
+      recordMeasuredThroughput(blob.size, elapsedMs);
       recordBytesTransferred(blob.size);
       await cache.put(
         relKey,
@@ -278,33 +316,48 @@ export async function cacheFullMediaInBackground(
 async function warmImageOnce(imageUrl: string, signal: AbortSignal): Promise<void> {
   const relKey = stripCdnPrefixForCacheKey(imageUrl);
   if (prefetchedUrls.has(relKey)) return;
-  try {
-    if (typeof window !== 'undefined' && 'caches' in window) {
-      const cache = await window.caches.open(IMAGE_CACHE_NAME);
-      const hit = await cache.match(relKey);
-      if (hit) {
-        prefetchedUrls.add(relKey);
+  const existingJob = inFlightImageRequests.get(relKey);
+  if (existingJob) return existingJob;
+
+  const job = (async () => {
+    try {
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        const cache = await window.caches.open(IMAGE_CACHE_NAME);
+        const hit = await cache.match(relKey);
+        if (hit) {
+          prefetchedUrls.add(relKey);
+          return;
+        }
+        const startedAt = performance.now();
+        const res = await fetch(imageUrl, {
+          signal,
+          credentials: activeCdnBaseUrl ? 'omit' : 'same-origin',
+        });
+        if (res.ok && res.status === 200) {
+          const clone = res.clone();
+          const len = Number(res.headers.get('content-length') || 0);
+          const elapsedMs = performance.now() - startedAt;
+          if (len > 0) {
+            recordMeasuredThroughput(len, elapsedMs);
+            recordBytesTransferred(len);
+          }
+          await cache.put(relKey, clone);
+          await trimCacheLru(cache, 90);
+          prefetchedUrls.add(relKey);
+        }
         return;
       }
-      const res = await fetch(imageUrl, {
-        signal,
-        credentials: activeCdnBaseUrl ? 'omit' : 'same-origin',
-      });
-      if (res.ok && res.status === 200) {
-        const clone = res.clone();
-        const len = Number(res.headers.get('content-length') || 0);
-        if (len > 0) recordBytesTransferred(len);
-        await cache.put(relKey, clone);
-        await trimCacheLru(cache, 90);
-        prefetchedUrls.add(relKey);
-      }
-      return;
+      const res = await fetch(imageUrl, { signal, credentials: 'same-origin' });
+      if (res.ok) prefetchedUrls.add(relKey);
+    } catch {
+      // Aborted on swipe or offline
+    } finally {
+      inFlightImageRequests.delete(relKey);
     }
-    const res = await fetch(imageUrl, { signal, credentials: 'same-origin' });
-    if (res.ok) prefetchedUrls.add(relKey);
-  } catch {
-    // Aborted on swipe or offline
-  }
+  })();
+
+  inFlightImageRequests.set(relKey, job);
+  return job;
 }
 
 export async function preloadNextSlideMedia(params: {
@@ -357,23 +410,38 @@ export async function preloadNextSlideMedia(params: {
     return;
   }
 
-  // depth === 'initial_chunk': fetch ONLY the small progressive head chunk matching active quality tier
+  // depth === 'initial_chunk': NEVER download & discard throwaway Range bytes.
+  // Warm the lightweight compressed poster image first, then cache the next video ONLY
+  // if a zero-body HEAD probe confirms it is small enough to reuse completely from Cache API.
+  if (videoUrl.startsWith('/api/media/')) {
+    const posterUrl = buildAdaptiveMediaUrl(videoUrl, quality, { poster: true });
+    if (posterUrl) await warmImageOnce(posterUrl, signal);
+    if (signal.aborted || !smartCacheEnabled) return;
+  }
+
   const relKey = stripCdnPrefixForCacheKey(adaptedVideoUrl);
-  if (relKey.startsWith('/api/media/') && !prefetchedUrls.has(relKey)) {
-    const endByte = Math.max(64 * 1024 - 1, Math.min(512 * 1024 - 1, preloadBytesLimit - 1));
+  if (relKey.startsWith('/api/media/') && !prefetchedUrls.has(relKey) && smartCacheEnabled) {
     try {
-      const res = await fetch(adaptedVideoUrl, {
-        headers: { Range: `bytes=0-${endByte}` },
+      const headRes = await fetch(adaptedVideoUrl, {
+        method: 'HEAD',
         signal,
         credentials: activeCdnBaseUrl ? 'omit' : 'same-origin',
       });
-      if (res.ok || res.status === 206) {
-        const buf = await res.arrayBuffer();
-        const totalBytes = Number(res.headers.get('x-nexora-bytes-total') || 0);
-        const saved = totalBytes > buf.byteLength ? Math.min(totalBytes - buf.byteLength, 0) : 0;
-        recordBytesTransferred(buf.byteLength, saved);
-        prefetchedUrls.add(relKey);
+      if (!headRes.ok || signal.aborted) return;
+      const totalBytes = Number(
+        headRes.headers.get('x-nexora-bytes-total') ||
+          headRes.headers.get('content-length') ||
+          0
+      );
+      const smallCap = dataSaver ? 1.2 * 1024 * 1024 : 2.8 * 1024 * 1024;
+      if (totalBytes > 0 && totalBytes <= smallCap) {
+        await cacheFullMediaInBackground(adaptedVideoUrl, {
+          smartCacheEnabled,
+          dataSaver,
+          signal,
+        });
       }
+      prefetchedUrls.add(relKey);
     } catch {
       // Aborted on swipe or offline
     }

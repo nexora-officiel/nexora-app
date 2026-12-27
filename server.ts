@@ -951,6 +951,66 @@ function projectVideoForActor(video: VideoPost, actorKey: string): VideoPost {
   };
 }
 
+function canActorAccessVideo(
+  video: VideoPost,
+  actorKey: string,
+  authUser: AuthSessionUser | null
+): boolean {
+  const authorLower = video.authorHandle.toLowerCase();
+  if (authorLower === actorKey) return true;
+  if (video.visibility === 'private') {
+    return false;
+  }
+  if (video.isHiddenByAdmin && authUser?.role !== 'owner') {
+    return false;
+  }
+  if (video.visibility === 'friends') {
+    const actorFriends = new Set(
+      (cachedInteractions.userFriends?.[actorKey] || []).map((h) => h.toLowerCase())
+    );
+    const authorFriends = new Set(
+      (cachedInteractions.userFriends?.[authorLower] || []).map((h) => h.toLowerCase())
+    );
+    return actorFriends.has(authorLower) || authorFriends.has(actorKey);
+  }
+  return true;
+}
+
+function checkPrivateMediaAccess(
+  filename: string,
+  bucket: string | undefined,
+  req: express.Request
+): { allowed: boolean; isPrivateMedia: boolean } {
+  const candidateUrls = new Set<string>([`/api/media/${filename}`]);
+  if (bucket) {
+    candidateUrls.add(`/api/media/${bucket}/${filename}`);
+  }
+  // Check if publicly referenced by an active public video or active story
+  const now = Date.now();
+  const isPublicStory = cachedStories.some(
+    (s) =>
+      s.expiresAt > now &&
+      ((s.videoUrl && candidateUrls.has(s.videoUrl.split('?')[0])) ||
+        (s.imageUrl && candidateUrls.has(s.imageUrl.split('?')[0])))
+  );
+  if (isPublicStory) return { allowed: true, isPrivateMedia: false };
+
+  const matchingVideos = cachedFeed.filter((v) => {
+    const urls = [v.videoUrl, v.imageUrl, v.thumbnailUrl].filter(Boolean) as string[];
+    return urls.some((u) => candidateUrls.has(u.split('?')[0]));
+  });
+  if (matchingVideos.length === 0) return { allowed: true, isPrivateMedia: false };
+  const hasPublicVideo = matchingVideos.some(
+    (v) => (!v.visibility || v.visibility === 'everyone') && !v.isHiddenByAdmin
+  );
+  if (hasPublicVideo) return { allowed: true, isPrivateMedia: false };
+
+  const authUser = getAuthUser(req);
+  const actorKey = getActorKey(req, authUser);
+  const allowed = matchingVideos.some((v) => canActorAccessVideo(v, actorKey, authUser));
+  return { allowed, isPrivateMedia: true };
+}
+
 function buildCreatorDirectory(
   actorKey: string,
   selfHandle?: string
@@ -2349,6 +2409,11 @@ async function createServer() {
       return res.status(404).json({ error: 'Média introuvable.' });
     }
 
+    const mediaAccess = checkPrivateMediaAccess(filename, bucket, req);
+    if (!mediaAccess.allowed) {
+      return res.status(403).json({ error: 'Accès refusé : média personnel protégé.' });
+    }
+
     const ext = filename.split('.').pop() || 'mp4';
     const isVideo = ext === 'mp4' || ext === 'webm' || ext === 'mov';
     const isStaticImg = ext === 'jpg' || ext === 'png' || ext === 'webp';
@@ -2476,7 +2541,12 @@ async function createServer() {
     if (cdnBase) {
       res.setHeader('X-Nexora-CDN-Ready', '1');
     }
-    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+    res.setHeader(
+      'Cache-Control',
+      mediaAccess.isPrivateMedia
+        ? 'private, no-store'
+        : 'public, max-age=31536000, immutable'
+    );
     if (req.query.download === '1') {
       res.setHeader(
         'Content-Disposition',
@@ -2519,6 +2589,9 @@ async function createServer() {
     }
 
     res.setHeader('Content-Length', String(total));
+    if (req.method === 'HEAD') {
+      return res.status(200).end();
+    }
     const fullStream = fs.createReadStream(servePath);
     fullStream.on('error', () => {
       if (!res.headersSent) res.status(500).end();
@@ -2527,39 +2600,12 @@ async function createServer() {
     fullStream.pipe(res);
   }
 
-  // Bucketed HTTP 206 Range Streaming endpoint (videos | thumbnails | avatars)
-  app.get('/api/media/:bucket/:filename', (req, res) => {
-    const bucket = req.params.bucket;
-    if (!MEDIA_BUCKETS.has(bucket)) {
-      return res.status(400).json({ error: 'Bucket média invalide.' });
+  // Aggregate media optimization stats (owner-only; must be registered BEFORE /api/media/:filename)
+  app.get('/api/media/stats', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser || authUser.role !== 'owner') {
+      return res.status(403).json({ error: 'Accès réservé au propriétaire.' });
     }
-    return serveMediaFile(req, res, req.params.filename, bucket);
-  });
-
-  // Backwards-compatible legacy HTTP 206 Range Streaming endpoint
-  app.get('/api/media/:filename', (req, res) => {
-    return serveMediaFile(req, res, req.params.filename);
-  });
-
-  app.use(express.json({ limit: '15mb' }));
-
-  // Health check (+ CDN & adaptive video capability metadata)
-  app.get('/api/health', (_req, res) => {
-    const cdnBaseUrl = getSafeCdnBaseUrl();
-    res.json({
-      ok: true,
-      app: 'NEXORA',
-      gateways: getConfiguredProviders(),
-      liveRoomsCount: liveRooms.size,
-      cdnEnabled: Boolean(cdnBaseUrl),
-      cdnBaseUrl: cdnBaseUrl || undefined,
-      supportedQualities: QUALITY_TIERS,
-      webpEnabled: true,
-    });
-  });
-
-  // Aggregate media optimization stats (zero private paths or user secrets exposed)
-  app.get('/api/media/stats', (_req, res) => {
     let originalBytes = 0;
     let optimizedBytes = 0;
     let originalCount = 0;
@@ -2609,6 +2655,37 @@ async function createServer() {
       transcodingActive: transcodingInFlight.size,
       cdnEnabled: Boolean(getSafeCdnBaseUrl()),
       supportedQualities: QUALITY_TIERS,
+    });
+  });
+
+  // Bucketed HTTP 206 Range Streaming endpoint (videos | thumbnails | avatars)
+  app.get('/api/media/:bucket/:filename', (req, res) => {
+    const bucket = req.params.bucket;
+    if (!MEDIA_BUCKETS.has(bucket)) {
+      return res.status(400).json({ error: 'Bucket média invalide.' });
+    }
+    return serveMediaFile(req, res, req.params.filename, bucket);
+  });
+
+  // Backwards-compatible legacy HTTP 206 Range Streaming endpoint
+  app.get('/api/media/:filename', (req, res) => {
+    return serveMediaFile(req, res, req.params.filename);
+  });
+
+  app.use(express.json({ limit: '15mb' }));
+
+  // Health check (+ CDN & adaptive video capability metadata)
+  app.get('/api/health', (_req, res) => {
+    const cdnBaseUrl = getSafeCdnBaseUrl();
+    res.json({
+      ok: true,
+      app: 'NEXORA',
+      gateways: getConfiguredProviders(),
+      liveRoomsCount: liveRooms.size,
+      cdnEnabled: Boolean(cdnBaseUrl),
+      cdnBaseUrl: cdnBaseUrl || undefined,
+      supportedQualities: QUALITY_TIERS,
+      webpEnabled: true,
     });
   });
 
@@ -3593,9 +3670,8 @@ async function createServer() {
           });
         }
         isVerified = false;
-      } else if (typeof req.body?.isVerified === 'boolean') {
-        isVerified = req.body.isVerified;
       }
+      // Verification badge (isVerified) can only be granted by NEXORA Administration
     }
 
     let identityVerified = Boolean(authUser.identityVerified);
@@ -3603,7 +3679,8 @@ async function createServer() {
     let identityVerifiedAt = authUser.identityVerifiedAt;
     let monetizationNotifyEnabled = Boolean(authUser.monetizationNotifyEnabled);
 
-    if (typeof req.body?.identityVerified === 'boolean') {
+    // identityVerified can only be set by server verification / admin, never self-asserted
+    if (authUser.role === 'owner' && typeof req.body?.identityVerified === 'boolean') {
       identityVerified = req.body.identityVerified;
     }
     if (
@@ -3760,32 +3837,11 @@ async function createServer() {
   app.get('/api/feed', (req, res) => {
     const authUser = getAuthUser(req);
     const actorKey = getActorKey(req, authUser);
-    const actorFriends = new Set(
-      (cachedInteractions.userFriends?.[actorKey] || []).map((h) => h.toLowerCase())
-    );
     const sortMode = typeof req.query.sort === 'string' ? req.query.sort : '';
     const nowMs = Date.now();
-    const visible = cachedFeed.filter((v) => {
-      const authorLower = v.authorHandle.toLowerCase();
-      if (v.isHiddenByAdmin && authUser?.role !== 'owner' && authorLower !== actorKey) {
-        return false;
-      }
-      if (v.visibility === 'private') {
-        return authorLower === actorKey || authUser?.role === 'owner';
-      }
-      if (v.visibility === 'friends') {
-        const authorFriends = new Set(
-          (cachedInteractions.userFriends?.[authorLower] || []).map((h) => h.toLowerCase())
-        );
-        return (
-          authorLower === actorKey ||
-          authUser?.role === 'owner' ||
-          actorFriends.has(authorLower) ||
-          authorFriends.has(actorKey)
-        );
-      }
-      return true;
-    });
+    const visible = cachedFeed.filter((v) =>
+      canActorAccessVideo(v, actorKey, authUser)
+    );
     if (sortMode !== 'latest') {
       const affinity = buildActorAffinity(actorKey);
       visible.sort(
@@ -3988,8 +4044,7 @@ async function createServer() {
       return res.status(404).json({ error: 'Vidéo introuvable.' });
     }
     const isVideoOwner =
-      existing.authorHandle.toLowerCase() === authUser.handle.toLowerCase() ||
-      authUser.role === 'owner';
+      existing.authorHandle.toLowerCase() === authUser.handle.toLowerCase();
     if (!isVideoOwner) {
       return res.status(403).json({
         error: 'Accès refusé : vous ne pouvez modifier que vos propres publications.',
@@ -4035,8 +4090,7 @@ async function createServer() {
       return res.status(404).json({ error: 'Publication introuvable.' });
     }
     const isVideoOwner =
-      existing.authorHandle.toLowerCase() === authUser.handle.toLowerCase() ||
-      authUser.role === 'owner';
+      existing.authorHandle.toLowerCase() === authUser.handle.toLowerCase();
     if (!isVideoOwner) {
       return res.status(403).json({
         error: 'Accès refusé : vous ne pouvez supprimer que vos propres vidéos.',
@@ -4070,6 +4124,9 @@ async function createServer() {
     const existing = cachedFeed.find((v) => v.id === id);
     if (!existing) {
       return res.status(404).json({ error: 'Vidéo introuvable.' });
+    }
+    if (!canActorAccessVideo(existing, actorKey, authUser)) {
+      return res.status(403).json({ error: 'Accès refusé à cette publication privée.' });
     }
 
     const liked = Boolean(req.body?.liked);
@@ -4124,6 +4181,9 @@ async function createServer() {
     if (!existing) {
       return res.status(404).json({ error: 'Vidéo introuvable.' });
     }
+    if (!canActorAccessVideo(existing, actorKey, authUser)) {
+      return res.status(403).json({ error: 'Accès refusé à cette publication privée.' });
+    }
 
     const bookmarked = Boolean(req.body?.bookmarked);
     const currentSet = new Set(cachedInteractions.bookmarkedBy[id] || []);
@@ -4162,6 +4222,9 @@ async function createServer() {
     const existing = cachedFeed.find((v) => v.id === id);
     if (!existing) {
       return res.status(404).json({ error: 'Vidéo introuvable.' });
+    }
+    if (!canActorAccessVideo(existing, actorKey, authUser)) {
+      return res.status(403).json({ error: 'Accès refusé à cette publication privée.' });
     }
 
     const followed = Boolean(req.body?.followed);
@@ -4330,6 +4393,9 @@ async function createServer() {
     if (!existingTarget) {
       return res.status(404).json({ error: 'Vidéo introuvable.' });
     }
+    if (!canActorAccessVideo(existingTarget, authUser.handle.toLowerCase(), authUser)) {
+      return res.status(403).json({ error: 'Accès refusé à cette publication privée.' });
+    }
     const parentComment = rawParentId
       ? existingTarget.comments.find((c) => c.id === rawParentId)
       : undefined;
@@ -4404,8 +4470,7 @@ async function createServer() {
     }
     const canDelete =
       targetComment.authorHandle.toLowerCase() === authUser.handle.toLowerCase() ||
-      existing.authorHandle.toLowerCase() === authUser.handle.toLowerCase() ||
-      authUser.role === 'owner';
+      existing.authorHandle.toLowerCase() === authUser.handle.toLowerCase();
     if (!canDelete) {
       return res.status(403).json({
         error: 'Vous ne pouvez supprimer que vos propres commentaires.',
@@ -4438,6 +4503,9 @@ async function createServer() {
     const existing = cachedFeed.find((v) => v.id === id);
     if (!existing) {
       return res.status(404).json({ error: 'Vidéo introuvable.' });
+    }
+    if (!canActorAccessVideo(existing, actorKey, authUser)) {
+      return res.status(403).json({ error: 'Accès refusé à cette publication privée.' });
     }
     if (!cachedInteractions.commentLikesBy) {
       cachedInteractions.commentLikesBy = {};
@@ -4479,6 +4547,9 @@ async function createServer() {
     if (!existing) {
       return res.status(404).json({ error: 'Vidéo introuvable.' });
     }
+    if (!canActorAccessVideo(existing, actorKey, authUser)) {
+      return res.status(403).json({ error: 'Accès refusé à cette publication privée.' });
+    }
     if (!cachedInteractions.repostedBy) {
       cachedInteractions.repostedBy = {};
     }
@@ -4513,7 +4584,15 @@ async function createServer() {
 
   app.post('/api/feed/:id/share', (req, res) => {
     const id = req.params.id;
-    const actorKey = getActorKey(req, getAuthUser(req));
+    const authUser = getAuthUser(req);
+    const actorKey = getActorKey(req, authUser);
+    const existing = cachedFeed.find((v) => v.id === id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Vidéo introuvable.' });
+    }
+    if (!canActorAccessVideo(existing, actorKey, authUser)) {
+      return res.status(403).json({ error: 'Accès refusé à cette publication privée.' });
+    }
     let updatedVideo: VideoPost | null = null;
     const nextFeed = cachedFeed.map((v) => {
       if (v.id !== id) return v;
@@ -4535,6 +4614,9 @@ async function createServer() {
     const existing = cachedFeed.find((v) => v.id === id);
     if (!existing) {
       return res.status(404).json({ error: 'Vidéo introuvable.' });
+    }
+    if (!canActorAccessVideo(existing, actorKey, authUser)) {
+      return res.status(403).json({ error: 'Accès refusé à cette publication privée.' });
     }
 
     const isSelfView = Boolean(
@@ -4576,8 +4658,13 @@ async function createServer() {
   app.get('/api/feed/:id/download', (req, res) => {
     const id = req.params.id.replace(/[^a-zA-Z0-9_-]/g, '');
     const video = cachedFeed.find((v) => v.id === id);
+    const authUser = getAuthUser(req);
+    const actorKey = getActorKey(req, authUser);
     if (!video) {
       return res.status(404).json({ error: 'Publication introuvable.' });
+    }
+    if (!canActorAccessVideo(video, actorKey, authUser)) {
+      return res.status(403).json({ error: 'Accès refusé : cette publication est privée.' });
     }
 
     if (video.videoUrl && video.videoUrl.startsWith('/api/media/')) {
@@ -4712,8 +4799,7 @@ async function createServer() {
       return res.status(404).json({ error: 'Story introuvable.' });
     }
     const canDelete =
-      existing.authorHandle.toLowerCase() === authUser.handle.toLowerCase() ||
-      authUser.role === 'owner';
+      existing.authorHandle.toLowerCase() === authUser.handle.toLowerCase();
     if (!canDelete) {
       return res.status(403).json({
         error: 'Accès refusé : vous ne pouvez supprimer que vos propres stories.',
@@ -5423,10 +5509,7 @@ async function createServer() {
     const requestedHandle = normalizeCreatorHandle(
       typeof req.query?.handle === 'string' ? req.query.handle : authUser.handle
     );
-    if (
-      authUser.role !== 'owner' &&
-      requestedHandle.toLowerCase() !== authUser.handle.toLowerCase()
-    ) {
+    if (requestedHandle.toLowerCase() !== authUser.handle.toLowerCase()) {
       return res.status(403).json({ error: 'Accès interdit aux gains d’un autre compte.' });
     }
     const ledger = getCreatorLedgerReadOnly(

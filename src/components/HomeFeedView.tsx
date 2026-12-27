@@ -57,7 +57,6 @@ import { NexoraAvatarCrest, VerifiedBadge } from './NexoraLogo';
 import { PWAInstallButton } from './PWAInstallButton';
 import {
   buildAdaptiveMediaUrl,
-  cacheFullMediaInBackground,
   getCachedMediaObjectUrl,
   preloadNextSlideMedia,
 } from '../utils/videoEngine';
@@ -70,6 +69,7 @@ import {
   TTFeedHeartIcon,
   TTFeedShareIcon,
   TTLiveTvIcon,
+  TTPlayOutlineIcon,
 } from './TikTokIcons';
 
 interface HomeFeedViewProps {
@@ -85,6 +85,8 @@ interface HomeFeedViewProps {
   isAuthenticated: boolean;
   focusedVideoId?: string | null;
   onConsumeFocusedVideo?: () => void;
+  openedFromProfile?: boolean;
+  onBackToProfile?: () => void;
   onChangeFeedTab: (tab: HomeFeedTab) => void;
   onToggleLike: (videoId: string) => void;
   onToggleBookmark: (videoId: string) => void;
@@ -174,6 +176,15 @@ function formatCompactCount(num: number): string {
   return String(num);
 }
 
+function formatShortDate(createdAt?: number): string {
+  if (!createdAt || !Number.isFinite(createdAt)) return '';
+  const d = new Date(createdAt);
+  if (Number.isNaN(d.getTime())) return '';
+  const day = String(d.getDate()).padStart(2, '0');
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  return `${day}-${month}`;
+}
+
 export function HomeFeedView({
   videos,
   liveRooms,
@@ -187,6 +198,8 @@ export function HomeFeedView({
   isAuthenticated,
   focusedVideoId,
   onConsumeFocusedVideo,
+  openedFromProfile = false,
+  onBackToProfile,
   onChangeFeedTab,
   onToggleLike,
   onToggleBookmark,
@@ -229,10 +242,10 @@ export function HomeFeedView({
 }: HomeFeedViewProps) {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const videoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
-  const ambientVideoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
   const preloadAbortRef = useRef<AbortController | null>(null);
   const stallTimerRef = useRef<number | null>(null);
   const stallToastShownRef = useRef(false);
+  const resumeTimeRef = useRef<Record<string, number>>({});
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [friendsSubView, setFriendsSubView] = useState<'videos' | 'people'>('videos');
@@ -327,6 +340,7 @@ export function HomeFeedView({
   useBackHandler(Boolean(confirmDeleteComment), () => setConfirmDeleteComment(null));
   useBackHandler(Boolean(viewingCreatorHandle), () => setViewingCreatorHandle(null));
   useBackHandler(searchOpen, () => setSearchOpen(false));
+  useBackHandler(openedFromProfile && Boolean(onBackToProfile), () => onBackToProfile?.());
 
   const blockedSet = useMemo(
     () => new Set(blockedHandles.map((h) => h.toLowerCase())),
@@ -489,12 +503,11 @@ export function HomeFeedView({
       activeFeedTab === 'Communauté') &&
     !gridFullscreen;
 
-  // Enforce immediate stop of every off-screen or non-visible video element (and its blurred backdrop)
+  // Enforce immediate stop of every off-screen or non-visible video element
   useEffect(() => {
     const activeId = currentVideo?.id;
     for (const [id, el] of Object.entries(videoRefs.current)) {
       if (!el) continue;
-      const ambientEl = ambientVideoRefs.current[id];
       const shouldPlay =
         !isGridMode &&
         id === activeId &&
@@ -503,22 +516,29 @@ export function HomeFeedView({
         (autoPlayVideos || el.dataset.userPlayed === '1');
       if (!shouldPlay) {
         if (!el.paused) el.pause();
-        if (ambientEl && !ambientEl.paused) ambientEl.pause();
-      } else {
-        if (el.paused) {
-          el.play().catch((err) => {
-            // Browser blocked unmuted autoplay before first gesture: retry muted seamlessly
-            if (err?.name === 'NotAllowedError' && !el.muted) {
-              el.muted = true;
-              setMutedVideos(true);
-              el.play().catch(() => {});
-            }
-          });
-        }
-        if (ambientEl && ambientEl.paused) ambientEl.play().catch(() => {});
+      } else if (el.paused) {
+        el.play().catch((err) => {
+          // Browser blocked unmuted autoplay before first gesture: retry muted seamlessly
+          if (err?.name === 'NotAllowedError' && !el.muted) {
+            el.muted = true;
+            setMutedVideos(true);
+            el.play().catch(() => {});
+          }
+        });
       }
     }
   }, [currentVideo?.id, canPlayActiveFeed, pausedIds, autoPlayVideos, isGridMode]);
+
+  // Automatically clear transient network video errors and retry when connection returns
+  useEffect(() => {
+    const onOnline = () => {
+      setVideoErrorIds((prev) => (Object.keys(prev).length > 0 ? {} : prev));
+      stallToastShownRef.current = false;
+      showToast('Connexion rétablie', 1600);
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, []);
 
   // Turn sound ON automatically after the user's first interaction if autoplay was initially muted
   useEffect(() => {
@@ -548,13 +568,6 @@ export function HomeFeedView({
           if (!entry.isIntersecting || entry.intersectionRatio < 0.5) {
             if (vidId && videoRefs.current[vidId] && !videoRefs.current[vidId]!.paused) {
               videoRefs.current[vidId]!.pause();
-            }
-            if (
-              vidId &&
-              ambientVideoRefs.current[vidId] &&
-              !ambientVideoRefs.current[vidId]!.paused
-            ) {
-              ambientVideoRefs.current[vidId]!.pause();
             }
           } else if (entry.intersectionRatio >= 0.65 && idx >= 0) {
             setActiveIndex((prev) => (prev !== idx ? idx : prev));
@@ -597,43 +610,34 @@ export function HomeFeedView({
     };
   }, [activeIndex, filteredVideos, effectiveQuality, smartCacheEnabled]);
 
-  // Smart Next-Video Preloading with instant AbortController cancellation on rapid swipe
+  // Smart Next-Video Preloading with instant AbortController cancellation on rapid swipe.
+  // Never triggers a duplicate full fetch() of the actively streaming current video.
   useEffect(() => {
     preloadAbortRef.current?.abort();
     const controller = new AbortController();
     preloadAbortRef.current = controller;
 
-    const current = filteredVideos[activeIndex];
     const nextSlide = filteredVideos[activeIndex + 1];
+    if (!nextSlide) {
+      return () => {
+        controller.abort();
+      };
+    }
 
-    // Delay background preloading by 280ms (or until current video starts) so current video gets full pipe first
-    const delayMs = networkProfile?.isSlowConnection ? 550 : 220;
+    // Delay background preloading slightly so the active video gets the full connection pipe first
+    const delayMs = networkProfile?.isSlowConnection ? 600 : 260;
     const timer = window.setTimeout(() => {
       if (controller.signal.aborted) return;
-
-      if (current?.videoUrl && smartCacheEnabled && effectivePreloadDepth === 'full_prefetch') {
-        const currentAdapted = buildAdaptiveMediaUrl(current.videoUrl, effectiveQuality);
-        if (currentAdapted) {
-          void cacheFullMediaInBackground(currentAdapted, {
-            smartCacheEnabled,
-            dataSaver,
-            signal: controller.signal,
-          });
-        }
-      }
-
-      if (nextSlide) {
-        void preloadNextSlideMedia({
-          videoUrl: nextSlide.videoUrl,
-          imageUrl: nextSlide.imageUrl,
-          quality: effectiveQuality,
-          depth: effectivePreloadDepth,
-          preloadBytesLimit: networkProfile?.preloadBytesLimit,
-          smartCacheEnabled,
-          dataSaver,
-          signal: controller.signal,
-        });
-      }
+      void preloadNextSlideMedia({
+        videoUrl: nextSlide.videoUrl,
+        imageUrl: nextSlide.imageUrl,
+        quality: effectiveQuality,
+        depth: effectivePreloadDepth,
+        preloadBytesLimit: networkProfile?.preloadBytesLimit,
+        smartCacheEnabled,
+        dataSaver,
+        signal: controller.signal,
+      });
     }, delayMs);
 
     return () => {
@@ -648,6 +652,7 @@ export function HomeFeedView({
     smartCacheEnabled,
     dataSaver,
     networkProfile?.isSlowConnection,
+    networkProfile?.preloadBytesLimit,
   ]);
 
   // Real view counting: wait ~1.2s of watching someone else's video (never count own views)
@@ -690,15 +695,8 @@ export function HomeFeedView({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [activeIndex, filteredVideos.length, hasBlockingSheet]);
 
-  const canManageVideo = (video: VideoPost): boolean => {
-    if (!isAuthenticated) return false;
-    if (currentUserRole === 'owner') return true;
-    return video.authorHandle.toLowerCase() === currentUserHandle.toLowerCase();
-  };
-
   const canDeleteComment = (video: VideoPost, commentAuthorHandle: string): boolean => {
     if (!isAuthenticated) return false;
-    if (currentUserRole === 'owner') return true;
     const me = currentUserHandle.toLowerCase();
     return (
       commentAuthorHandle.toLowerCase() === me ||
@@ -973,15 +971,19 @@ export function HomeFeedView({
     setReplyTarget(null);
   };
 
+  const isFullHeightPlayer = openedFromProfile && mode === 'home';
+
   return (
     <div
-      className={`relative w-full h-[calc(100dvh-60px)] lg:h-dvh flex overflow-hidden ${
-        isGridMode ? 'bg-white text-neutral-950' : 'bg-black text-white'
-      }`}
+      className={`relative w-full flex overflow-hidden ${
+        isFullHeightPlayer ? 'h-dvh' : 'h-[calc(100dvh-60px)] lg:h-dvh'
+      } ${isGridMode ? 'bg-white text-neutral-950' : 'bg-black text-white'}`}
     >
+      {/* Left column: Main video viewport + optional Profile solid-black bottom bar */}
+      <div className="relative flex-1 min-w-0 min-h-0 flex flex-col">
       {/* Main Vertical Snap-Scroll Video Viewport */}
       <div
-        className={`relative flex-1 h-full flex items-center justify-center lg:py-3 ${
+        className={`relative flex-1 min-h-0 flex items-center justify-center lg:py-3 ${
           isGridMode ? 'bg-white' : 'bg-black'
         }`}
       >
@@ -995,7 +997,52 @@ export function HomeFeedView({
           }`}
         >
           <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
-            {mode === 'friends' ? (
+            {isFullHeightPlayer && onBackToProfile ? (
+              <>
+                <button
+                  type="button"
+                  onClick={onBackToProfile}
+                  aria-label="Retour au profil"
+                  className="w-9 h-9 rounded-full flex items-center justify-center text-white shrink-0 cursor-pointer active:scale-95 transition-transform drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]"
+                >
+                  <ArrowLeft className="w-[24px] h-[24px]" strokeWidth={2.3} />
+                </button>
+                <form
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    setActiveIndex(0);
+                    scrollContainerRef.current?.scrollTo({ top: 0 });
+                  }}
+                  className="flex-1 h-10 px-3 rounded-lg bg-black/40 backdrop-blur-md border border-white/25 flex items-center gap-2 min-w-0"
+                >
+                  <Search className="w-4 h-4 text-white/85 shrink-0" strokeWidth={2.2} />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="Trouver du contenu..."
+                    className="flex-1 min-w-0 bg-transparent text-[13.5px] text-white placeholder:text-white/75 focus:outline-none"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery('')}
+                      aria-label="Effacer la recherche"
+                      className="text-white/70 hover:text-white cursor-pointer shrink-0"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  <span aria-hidden="true" className="w-px h-4 bg-white/30 shrink-0" />
+                  <button
+                    type="submit"
+                    className="text-[13px] font-bold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    Rechercher
+                  </button>
+                </form>
+              </>
+            ) : mode === 'friends' ? (
               <>
                 <button
                   type="button"
@@ -1100,26 +1147,28 @@ export function HomeFeedView({
               </>
             )}
 
-            <div className="flex items-center gap-0.5 shrink-0">
-              <div className="hidden sm:block lg:hidden">
-                <PWAInstallButton iconOnly dark={!isGridMode} />
+            {!isFullHeightPlayer && (
+              <div className="flex items-center gap-0.5 shrink-0">
+                <div className="hidden sm:block lg:hidden">
+                  <PWAInstallButton iconOnly dark={!isGridMode} />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSearchOpen((v) => !v)}
+                  aria-label="Rechercher une vidéo"
+                  className={`min-w-[38px] min-h-[38px] flex items-center justify-center hover:text-[#FE2C55] transition-colors shrink-0 cursor-pointer ${
+                    isGridMode
+                      ? 'text-neutral-950'
+                      : 'text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)]'
+                  }`}
+                >
+                  {searchOpen ? <X className="w-5 h-5" /> : <Search className="w-[22px] h-[22px]" strokeWidth={2.2} />}
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setSearchOpen((v) => !v)}
-                aria-label="Rechercher une vidéo"
-                className={`min-w-[38px] min-h-[38px] flex items-center justify-center hover:text-[#FE2C55] transition-colors shrink-0 cursor-pointer ${
-                  isGridMode
-                    ? 'text-neutral-950'
-                    : 'text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.65)]'
-                }`}
-              >
-                {searchOpen ? <X className="w-5 h-5" /> : <Search className="w-[22px] h-[22px]" strokeWidth={2.2} />}
-              </button>
-            </div>
+            )}
           </div>
 
-          {searchOpen && (
+          {!isFullHeightPlayer && searchOpen && (
             <div className="max-w-lg mx-auto mt-2 space-y-2">
               <input
                 type="text"
@@ -1928,7 +1977,6 @@ export function HomeFeedView({
                         effectivePreloadDepth !== 'poster_only'
                       ? 'metadata'
                       : 'none';
-              const isOwner = canManageVideo(video);
               const progressPct = progressById[video.id] ?? 0;
               const activeSpeed = playbackSpeedById[video.id] ?? video.playbackSpeed ?? 1;
               const totalDur = durationById[video.id] || video.durationSec || 60;
@@ -1978,21 +2026,6 @@ export function HomeFeedView({
                             className="absolute inset-0 w-full h-full object-cover scale-125 blur-2xl brightness-75 opacity-75 pointer-events-none"
                           />
                         )}
-                        {useContainFit && !dataSaver && !lowBandwidthMode && isCurrentSlide && (
-                          <video
-                            ref={(el) => {
-                              ambientVideoRefs.current[video.id] = el;
-                            }}
-                            src={videoSrc}
-                            poster={posterSrc}
-                            muted
-                            loop
-                            playsInline
-                            preload="auto"
-                            aria-hidden="true"
-                            className="absolute inset-0 w-full h-full object-cover scale-125 blur-2xl brightness-75 opacity-75 pointer-events-none"
-                          />
-                        )}
                         {/* Instant Poster Layer: eliminates black screen while buffering */}
                         {posterSrc && !isVideoReady && (
                           <img
@@ -2013,39 +2046,18 @@ export function HomeFeedView({
                             if (el.playbackRate !== activeSpeed) {
                               el.playbackRate = activeSpeed;
                             }
-                            const ambientEl = ambientVideoRefs.current[video.id];
-                            if (ambientEl && ambientEl.playbackRate !== activeSpeed) {
-                              ambientEl.playbackRate = activeSpeed;
-                            }
                             const wantPause =
                               !canPlayActiveFeed ||
                               isPaused ||
                               (!autoPlayVideos && !el.dataset.userPlayed);
                             if ((!isCurrentSlide || wantPause) && !el.paused) {
                               el.pause();
-                              if (ambientEl && !ambientEl.paused) ambientEl.pause();
                             } else if (isCurrentSlide && !wantPause && el.paused) {
                               el.play().catch(() => {});
-                              if (ambientEl && ambientEl.paused) ambientEl.play().catch(() => {});
                             }
                           }}
                           onPlay={(e) => {
                             e.currentTarget.dataset.userPlayed = '1';
-                            const ambientEl = ambientVideoRefs.current[video.id];
-                            if (ambientEl) {
-                              if (Math.abs(ambientEl.currentTime - e.currentTarget.currentTime) > 0.35) {
-                                ambientEl.currentTime = e.currentTarget.currentTime;
-                              }
-                              ambientEl.play().catch(() => {});
-                            }
-                          }}
-                          onPause={() => {
-                            const ambientEl = ambientVideoRefs.current[video.id];
-                            if (ambientEl && !ambientEl.paused) ambientEl.pause();
-                          }}
-                          onSeeked={(e) => {
-                            const ambientEl = ambientVideoRefs.current[video.id];
-                            if (ambientEl) ambientEl.currentTime = e.currentTarget.currentTime;
                           }}
                           autoPlay={isCurrentSlide && autoPlayVideos && canPlayActiveFeed}
                           loop
@@ -2058,6 +2070,15 @@ export function HomeFeedView({
                             const dur = vidEl.duration;
                             if (Number.isFinite(dur) && dur > 0) {
                               setDurationById((prev) => ({ ...prev, [video.id]: dur }));
+                            }
+                            const savedTime = resumeTimeRef.current[video.id];
+                            if (savedTime && savedTime > 0.5 && savedTime < (dur || Infinity) - 0.5) {
+                              try {
+                                vidEl.currentTime = savedTime;
+                              } catch {
+                                // Ignore seek error before buffer ready
+                              }
+                              delete resumeTimeRef.current[video.id];
                             }
                             if (vidEl.videoWidth > 0 && vidEl.videoHeight > 0) {
                               const needsContain = shouldUseContainFit(
@@ -2076,19 +2097,23 @@ export function HomeFeedView({
                               prev[video.id] ? prev : { ...prev, [video.id]: true }
                             )
                           }
-                          onWaiting={() => {
+                          onWaiting={(e) => {
+                            const waitingEl = e.currentTarget;
                             setBufferingIds((prev) => ({ ...prev, [video.id]: true }));
                             if (isCurrentSlide && !isPaused) {
                               if (stallTimerRef.current !== null) {
                                 window.clearTimeout(stallTimerRef.current);
                               }
                               stallTimerRef.current = window.setTimeout(() => {
+                                if (waitingEl.currentTime > 0.5) {
+                                  resumeTimeRef.current[video.id] = waitingEl.currentTime;
+                                }
                                 onReportStall?.();
                                 if (!stallToastShownRef.current && videoQuality === 'auto') {
                                   stallToastShownRef.current = true;
-                                  showToast('Connexion lente détectée · Qualité adaptée pour fluidité');
+                                  showToast('Connexion lente · Qualité adaptée automatiquement');
                                 }
-                              }, 4200);
+                              }, 3500);
                             }
                           }}
                           onCanPlay={() => {
@@ -2113,13 +2138,6 @@ export function HomeFeedView({
                           }}
                           onTimeUpdate={(e) => {
                             const el = e.currentTarget;
-                            const ambientEl = ambientVideoRefs.current[video.id];
-                            if (
-                              ambientEl &&
-                              Math.abs(ambientEl.currentTime - el.currentTime) > 0.45
-                            ) {
-                              ambientEl.currentTime = el.currentTime;
-                            }
                             if (el.duration > 0) {
                               const now = performance.now();
                               const pct = Math.min(100, (el.currentTime / el.duration) * 100);
@@ -2565,6 +2583,23 @@ export function HomeFeedView({
                       </div>
                     )}
 
+                    {/* Latest real comment preview pill above author name when opened from Profile */}
+                    {isFullHeightPlayer && video.comments.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setCommentDrawerVideoId(video.id);
+                        }}
+                        className="mb-1 max-w-[260px] px-2.5 py-1.5 rounded-xl bg-black/45 backdrop-blur-sm text-left text-[12px] text-white/95 line-clamp-1 inline-flex items-center gap-1.5 cursor-pointer hover:bg-black/60 transition-colors"
+                      >
+                        <span className="font-bold shrink-0">
+                          {video.comments[0].authorHandle.replace(/^@/, '')}
+                        </span>
+                        <span className="truncate text-white/85">{video.comments[0].text}</span>
+                      </button>
+                    )}
+
                     <div className="flex items-center gap-2 flex-wrap">
                       <button
                         type="button"
@@ -2582,14 +2617,21 @@ export function HomeFeedView({
                         className="font-display font-bold text-[15px] text-white hover:underline cursor-pointer inline-flex items-center gap-1"
                       >
                         <span>
-                          {video.authorHandle.startsWith('@')
-                            ? video.authorHandle
-                            : `@${video.authorHandle}`}
+                          {isFullHeightPlayer
+                            ? video.authorName
+                            : video.authorHandle.startsWith('@')
+                              ? video.authorHandle
+                              : `@${video.authorHandle}`}
                         </span>
                         {(video.authorVerified || video.isOwner) && (
                           <VerifiedBadge size={14} />
                         )}
                       </button>
+                      {isFullHeightPlayer && video.createdAt && (
+                        <span className="text-[12.5px] font-medium text-white/75">
+                          · {formatShortDate(video.createdAt)}
+                        </span>
+                      )}
                       {video.authorHandle.toLowerCase() !==
                         currentUserHandle.toLowerCase() && (
                         <button
@@ -2686,46 +2728,6 @@ export function HomeFeedView({
                         </span>
                       )}
                     </div>
-
-                    {/* Creator-only private analytics & edit strip anchored at the bottom of the video */}
-                    {isAuthenticated &&
-                      (video.authorHandle.toLowerCase() === currentUserHandle.toLowerCase() || isOwner) && (
-                        <div className="pt-1 flex items-center gap-2">
-                          {video.authorHandle.toLowerCase() === currentUserHandle.toLowerCase() &&
-                            onOpenVideoAnalytics && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onOpenVideoAnalytics(video.id);
-                                }}
-                                aria-label="Analyser cette vidéo"
-                                className="h-7 px-2.5 rounded-md bg-black/65 hover:bg-black/85 border border-white/15 text-white text-[11px] font-semibold inline-flex items-center gap-1.5 backdrop-blur-sm cursor-pointer transition-colors"
-                              >
-                                <BarChart3 className="w-3.5 h-3.5 text-[#20D5EC]" />
-                                <span className="font-mono-num">
-                                  {formatCompactCount(video.viewsCount)} vues
-                                </span>
-                                <span aria-hidden="true" className="text-white/40">·</span>
-                                <span className="text-[#20D5EC]">Analyser</span>
-                              </button>
-                            )}
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setEditingVideo(video);
-                              setEditDesc(video.description);
-                              setEditMusic(video.musicTitle);
-                            }}
-                            aria-label="Modifier ou gérer cette publication"
-                            className="h-7 px-2.5 rounded-md bg-black/60 hover:bg-black/80 border border-white/15 text-white/90 text-[11px] font-medium inline-flex items-center gap-1 backdrop-blur-sm cursor-pointer transition-colors"
-                          >
-                            <Edit3 className="w-3 h-3" />
-                            <span>Gérer</span>
-                          </button>
-                        </div>
-                      )}
                   </div>
                   )}
 
@@ -2798,6 +2800,66 @@ export function HomeFeedView({
             <ChevronDown className="w-5 h-5" />
           </button>
         </div>
+      </div>
+
+      {/* Solid-black Profile-opened Video Bottom Bar (Owner Analytics / Viewer Comment Input) */}
+      {isFullHeightPlayer && currentVideo && (
+        <div className="shrink-0 bg-black border-t border-white/10 px-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden">
+          {isAuthenticated &&
+          currentVideo.authorHandle.toLowerCase() === currentUserHandle.toLowerCase() ? (
+            <div className="space-y-1.5 pt-2">
+              {onOpenVideoAnalytics && (
+                <button
+                  type="button"
+                  onClick={() => onOpenVideoAnalytics(currentVideo.id)}
+                  className="w-full flex items-center justify-between gap-2 text-[11.5px] text-white/80 hover:text-white cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-1.5 truncate">
+                    <Sparkles className="w-3.5 h-3.5 text-[#20D5EC] shrink-0" />
+                    <span className="truncate">Voir les performances de cette vidéo</span>
+                  </span>
+                </button>
+              )}
+              <div className="h-10 flex items-center justify-between gap-3">
+                <div className="flex items-center gap-4 text-[13.5px] font-semibold text-white tabular-nums">
+                  <span className="inline-flex items-center gap-1.5">
+                    <TTPlayOutlineIcon className="w-4 h-4 text-white" />
+                    <span>{formatCompactCount(currentVideo.viewsCount)}</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShareModalVideo(currentVideo)}
+                    className="inline-flex items-center gap-1.5 text-white hover:text-white/80 cursor-pointer"
+                  >
+                    <TTFeedShareIcon className="w-4 h-4" />
+                    <span>{formatCompactCount(currentVideo.sharesCount)}</span>
+                  </button>
+                </div>
+
+                {onOpenVideoAnalytics && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenVideoAnalytics(currentVideo.id)}
+                    className="h-8 px-3.5 rounded-full bg-white/10 hover:bg-white/20 border border-white/20 text-white text-[12px] font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+                  >
+                    <BarChart3 className="w-3.5 h-3.5 text-white" />
+                    <span>Plus de données</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setCommentDrawerVideoId(currentVideo.id)}
+              className="mt-2 w-full h-10 px-3.5 rounded-full bg-white/12 text-left text-[13px] text-white/75 flex items-center justify-between cursor-pointer hover:bg-white/18 transition-colors"
+            >
+              <span>Ajouter un commentaire...</span>
+              <Send className="w-4 h-4 text-white/70" />
+            </button>
+          )}
+        </div>
+      )}
       </div>
 
       {/* Wide Desktop Context Column */}
@@ -2884,41 +2946,6 @@ export function HomeFeedView({
                 <Gauge className="w-3.5 h-3.5 text-[#25F4EE]" />
                 <span>{playbackSpeedById[currentVideo.id] ?? 1}x · Options</span>
               </button>
-              {canManageVideo(currentVideo) && (
-                <>
-                  {currentVideo.authorHandle.toLowerCase() === currentUserHandle.toLowerCase() &&
-                    onOpenVideoAnalytics && (
-                    <button
-                      type="button"
-                      onClick={() => onOpenVideoAnalytics(currentVideo.id)}
-                      className="px-3 py-1.5 rounded-lg bg-neutral-900 border border-[#25F4EE]/50 text-xs font-semibold text-[#25F4EE] inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <BarChart3 className="w-3.5 h-3.5" />
-                      <span>Analyser</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingVideo(currentVideo);
-                      setEditDesc(currentVideo.description);
-                      setEditMusic(currentVideo.musicTitle);
-                    }}
-                    className="px-3 py-1.5 rounded-lg bg-neutral-900 border border-neutral-700 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Edit3 className="w-3.5 h-3.5" />
-                    <span>Modifier</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setConfirmDeleteVideo(currentVideo)}
-                    className="px-3 py-1.5 rounded-lg bg-[#FE2C55] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Supprimer</span>
-                  </button>
-                </>
-              )}
             </div>
           </div>
 
@@ -3634,7 +3661,7 @@ export function HomeFeedView({
               >
                 <EyeOff className="w-5 h-5 text-neutral-200" />
                 <span className="text-[11px] font-semibold">
-                  {clearDisplayMode ? 'Afficher tout' : 'Effacer affichage'}
+                  {clearDisplayMode ? 'Afficher tout' : 'Masquer l’interface'}
                 </span>
               </button>
 

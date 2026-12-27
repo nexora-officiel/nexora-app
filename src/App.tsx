@@ -220,16 +220,16 @@ export default function App() {
   const [videos, setVideos] = useState<VideoPost[]>(() =>
     loadJson<VideoPost[]>(STORAGE_KEYS.videos, INITIAL_VIDEOS)
   );
-  const [drafts, setDrafts] = useState<DraftPost[]>(() =>
-    loadJson<DraftPost[]>(STORAGE_KEYS.drafts, INITIAL_DRAFTS)
-  );
-  const [threads, setThreads] = useState<MessageThread[]>(() =>
-    loadJson<MessageThread[]>(STORAGE_KEYS.messages, INITIAL_MESSAGES)
-  );
+  const [drafts, setDrafts] = useState<DraftPost[]>(() => {
+    const initialHandle = loadJson<UserProfile>(STORAGE_KEYS.profile, DEFAULT_USER_PROFILE).handle;
+    return loadJson<DraftPost[]>(
+      `nexora_drafts_v4_${(initialHandle || 'guest').trim().toLowerCase()}`,
+      INITIAL_DRAFTS
+    );
+  });
+  const [threads, setThreads] = useState<MessageThread[]>(INITIAL_MESSAGES);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
-  const [ownerLedger, setOwnerLedger] = useState<OwnerLedgerState>(() =>
-    loadJson<OwnerLedgerState>(STORAGE_KEYS.ownerLedger, DEFAULT_OWNER_LEDGER)
-  );
+  const [ownerLedger, setOwnerLedger] = useState<OwnerLedgerState>(DEFAULT_OWNER_LEDGER);
   const [creatorLedger, setCreatorLedger] = useState<CreatorEarningsState>(() =>
     loadJson<CreatorEarningsState>(
       `nexora_creator_ledger_v4_${(DEFAULT_USER_PROFILE.handle || '@utilisateur').toLowerCase()}`,
@@ -268,6 +268,7 @@ export default function App() {
       return null;
     }
   });
+  const [openedFromProfile, setOpenedFromProfile] = useState(false);
   const [stories, setStories] = useState<StoryItem[]>([]);
   const [people, setPeople] = useState<CreatorDirectoryItem[]>([]);
   const [initialThreadId, setInitialThreadId] = useState<string | null>(null);
@@ -468,17 +469,19 @@ export default function App() {
     }
   }, [settings]);
 
-  // Strip heavy base64 blobs from localStorage cache so Android storage stays fast
+  // Strip heavy base64 blobs AND private/friends videos from shared localStorage cache
   useEffect(() => {
     try {
-      const compactVideos = videos.map((v) => ({
-        ...v,
-        videoDataUrl: undefined,
-        imageUrl:
-          v.imageUrl && v.imageUrl.startsWith('data:') && v.imageUrl.length > 200_000
-            ? undefined
-            : v.imageUrl,
-      }));
+      const compactVideos = videos
+        .filter((v) => !v.visibility || v.visibility === 'everyone')
+        .map((v) => ({
+          ...v,
+          videoDataUrl: undefined,
+          imageUrl:
+            v.imageUrl && v.imageUrl.startsWith('data:') && v.imageUrl.length > 200_000
+              ? undefined
+              : v.imageUrl,
+        }));
       localStorage.setItem(STORAGE_KEYS.videos, JSON.stringify(compactVideos));
     } catch {
       // Ignore quota errors
@@ -487,24 +490,29 @@ export default function App() {
 
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.drafts, JSON.stringify(drafts));
+      const draftKey = `nexora_drafts_v4_${(profile.handle || 'guest').trim().toLowerCase()}`;
+      localStorage.setItem(draftKey, JSON.stringify(drafts));
+      localStorage.removeItem(STORAGE_KEYS.drafts);
     } catch {
       // Ignore quota errors
     }
-  }, [drafts]);
+  }, [drafts, profile.handle]);
 
+  // Never persist private DMs into shared localStorage; clear any legacy cache
   useEffect(() => {
     try {
-      localStorage.setItem(STORAGE_KEYS.messages, JSON.stringify(threads));
+      localStorage.removeItem(STORAGE_KEYS.messages);
     } catch {
-      // Ignore quota errors
+      // Ignore storage errors
     }
-  }, [threads]);
+  }, []);
 
   useEffect(() => {
     try {
       if (profile.role === 'owner' && isAuthenticated) {
         localStorage.setItem(STORAGE_KEYS.ownerLedger, JSON.stringify(ownerLedger));
+      } else {
+        localStorage.removeItem(STORAGE_KEYS.ownerLedger);
       }
     } catch {
       // Ignore quota errors
@@ -989,14 +997,37 @@ export default function App() {
       setAuthToken(data.token);
       liveSocket.syncAuth(data.token);
     }
+    const switchedAccount =
+      data.handle.trim().toLowerCase() !== profile.handle.trim().toLowerCase();
+    if (switchedAccount) {
+      setThreads([]);
+      setNotifications([]);
+      setOwnerLedger(DEFAULT_OWNER_LEDGER);
+      setVideos((prev) =>
+        prev.filter((v) => !v.visibility || v.visibility === 'everyone')
+      );
+      setDrafts(
+        loadJson<DraftPost[]>(
+          `nexora_drafts_v4_${data.handle.trim().toLowerCase()}`,
+          []
+        )
+      );
+      try {
+        localStorage.removeItem(STORAGE_KEYS.messages);
+        localStorage.removeItem(STORAGE_KEYS.drafts);
+        localStorage.removeItem(STORAGE_KEYS.ownerLedger);
+      } catch {
+        // Ignore storage errors
+      }
+    }
     setIsAuthenticated(Boolean(data.token || getAuthToken()));
     setProfile((prev) => ({
-      ...prev,
+      ...(switchedAccount ? DEFAULT_USER_PROFILE : prev),
       registered: true,
       role: data.role,
       displayName: data.displayName,
       handle: data.handle,
-      bio: data.bio ?? prev.bio,
+      bio: data.bio ?? (switchedAccount ? '' : prev.bio),
       avatarUrl: data.avatarUrl,
       countryCode: data.countryCode,
       email: data.email,
@@ -1008,13 +1039,13 @@ export default function App() {
         (data.role === 'owner' ? 'Propriétaire & Fondateur' : 'Créateur vidéo'),
       isVerified: data.role === 'owner' ? true : Boolean(data.isVerified),
       identityVerified: Boolean(data.identityVerified),
-      identityDocType: data.identityDocType ?? prev.identityDocType,
-      identityVerifiedAt: data.identityVerifiedAt ?? prev.identityVerifiedAt,
+      identityDocType: data.identityDocType ?? (switchedAccount ? undefined : prev.identityDocType),
+      identityVerifiedAt: data.identityVerifiedAt ?? (switchedAccount ? undefined : prev.identityVerifiedAt),
       monetizationNotifyEnabled: Boolean(data.monetizationNotifyEnabled),
       preferredPaymentMethodId: country.paymentMethods[0].id,
     }));
     setAccountModalOpen(false);
-    if (data.role === 'creator' && (activeTab === 'owner_earnings' || activeTab === 'owner_connect')) {
+    if (data.role === 'creator' && (activeTab === 'owner_earnings' || activeTab === 'owner_connect' || activeTab === 'admin')) {
       setActiveTab('creator_earnings');
     } else if (data.role === 'owner' && activeTab === 'creator_earnings') {
       setActiveTab('owner_earnings');
@@ -1027,11 +1058,34 @@ export default function App() {
     liveSocket.syncAuth(null);
     setIsAuthenticated(false);
     setThreads([]);
+    setNotifications([]);
+    setDrafts([]);
+    setOwnerLedger(DEFAULT_OWNER_LEDGER);
+    setCreatorLedger(
+      buildDefaultCreatorLedger(
+        DEFAULT_USER_PROFILE.handle,
+        DEFAULT_USER_PROFILE.displayName,
+        DEFAULT_USER_PROFILE.countryCode
+      )
+    );
+    setVideos((prev) =>
+      prev.filter((v) => !v.visibility || v.visibility === 'everyone')
+    );
+    setOpenedFromProfile(false);
+    setActiveTab('home');
+    try {
+      localStorage.removeItem(STORAGE_KEYS.messages);
+      localStorage.removeItem(STORAGE_KEYS.drafts);
+      localStorage.removeItem(STORAGE_KEYS.ownerLedger);
+    } catch {
+      // Ignore storage errors
+    }
     setProfile(DEFAULT_USER_PROFILE);
     setAccountModalOpen(true);
   };
 
   const openStudioVideoAnalytics = (videoId: string) => {
+    setOpenedFromProfile(false);
     setStudioInitialPanel('content');
     setStudioInitialVideoId(videoId);
     setActiveTab('studio');
@@ -2405,6 +2459,11 @@ export default function App() {
             isAuthenticated={isAuthenticated}
             focusedVideoId={focusedVideoId}
             onConsumeFocusedVideo={() => setFocusedVideoId(null)}
+            openedFromProfile={openedFromProfile}
+            onBackToProfile={() => {
+              setOpenedFromProfile(false);
+              setActiveTab('profile');
+            }}
             onChangeFeedTab={setHomeFeedTab}
             onToggleLike={handleToggleLike}
             onToggleBookmark={handleToggleBookmark}
@@ -2421,8 +2480,12 @@ export default function App() {
             onEditVideo={handleEditVideo}
             onDeleteVideo={handleDeleteVideo}
             onShareVideo={handleShareVideo}
-            onOpenProfile={() => setActiveTab('profile')}
+            onOpenProfile={() => {
+              setOpenedFromProfile(false);
+              setActiveTab('profile');
+            }}
             onOpenFavorites={() => {
+              setOpenedFromProfile(false);
               setProfileInitialSubTab('saved');
               setActiveTab('profile');
             }}
@@ -2439,6 +2502,7 @@ export default function App() {
               })
             }
             onStartLiveClick={() => {
+              setOpenedFromProfile(false);
               setCreateInitialMode('LIVE');
               setActiveTab('create');
             }}
@@ -2464,6 +2528,7 @@ export default function App() {
             }
             onReportStall={reportStall}
             onOpenCreate={() => {
+              setOpenedFromProfile(false);
               setActiveDraft(null);
               setDuetSource(null);
               setCreateInitialMode('CAMÉRA');
@@ -2506,6 +2571,7 @@ export default function App() {
               onAddStoryClick={openAddStory}
               onOpenStory={openStoryById}
               onSelectVideo={(videoId) => {
+                setOpenedFromProfile(true);
                 setFocusedVideoId(videoId);
                 setHomeFeedTab('Pour toi');
                 setActiveTab('home');
@@ -2780,11 +2846,12 @@ export default function App() {
       {/* Offline Connectivity Indicator */}
       <OfflineIndicator />
 
-      {/* Bottom Navigation Bar (hidden on full-screen Camera/Create screen like TikTok) */}
-      {activeTab !== 'create' && (
+      {/* Bottom Navigation Bar (hidden on full-screen Camera/Create & Profile-opened video player) */}
+      {activeTab !== 'create' && !(activeTab === 'home' && openedFromProfile) && (
         <BottomNavBar
           activeTab={activeTab}
           onSelectTab={(tab) => {
+            setOpenedFromProfile(false);
             if (tab === 'create') {
               setActiveDraft(null);
               setDuetSource(null);

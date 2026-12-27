@@ -6,7 +6,11 @@ import type {
   ResolvedVideoQuality,
   VideoQualityMode,
 } from '../types/nexora';
-import { setMediaCdnBaseUrl } from '../utils/videoEngine';
+import {
+  getMeasuredThroughputMbps,
+  setMediaCdnBaseUrl,
+  subscribeThroughput,
+} from '../utils/videoEngine';
 
 interface NavigatorConnectionLike extends EventTarget {
   effectiveType?: 'slow-2g' | '2g' | '3g' | '4g';
@@ -97,6 +101,9 @@ export function useNetworkProfile(options: {
     };
   });
   const [measuredRttMs, setMeasuredRttMs] = useState<number | null>(null);
+  const [measuredThroughputMbps, setMeasuredThroughputMbps] = useState<number | null>(() =>
+    getMeasuredThroughputMbps()
+  );
   const [stallDemotionUntil, setStallDemotionUntil] = useState<number>(0);
   const [cdnInfo, setCdnInfo] = useState<{ enabled: boolean; baseUrl?: string }>({
     enabled: false,
@@ -155,8 +162,18 @@ export function useNetworkProfile(options: {
     };
     const onOffline = () => setIsOnline(false);
 
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        void measureLatency();
+      }
+    };
+
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    document.addEventListener('visibilitychange', onVisibility);
+    const unsubThroughput = subscribeThroughput((mbps) => {
+      setMeasuredThroughputMbps(mbps);
+    });
 
     const conn = getNetworkConnection();
     conn?.addEventListener?.('change', syncConn);
@@ -170,37 +187,54 @@ export function useNetworkProfile(options: {
     return () => {
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      document.removeEventListener('visibilitychange', onVisibility);
+      unsubThroughput();
       conn?.removeEventListener?.('change', syncConn);
       window.clearInterval(timer);
     };
   }, [measureLatency]);
 
+  // Automatically re-evaluate & step quality back up once stall demotion cooldown finishes
+  useEffect(() => {
+    if (stallDemotionUntil <= 0) return;
+    const remaining = stallDemotionUntil - Date.now();
+    if (remaining <= 0) {
+      setStallDemotionUntil(0);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setStallDemotionUntil(0);
+    }, remaining + 250);
+    return () => window.clearTimeout(timer);
+  }, [stallDemotionUntil]);
+
   const reportStall = useCallback(() => {
-    setStallDemotionUntil(Date.now() + 3 * 60 * 1000);
+    setStallDemotionUntil(Date.now() + 90_000);
   }, []);
 
   const profile: NetworkProfileState = useMemo(() => {
     const effectiveRtt = connSnapshot.rttMs ?? measuredRttMs;
+    const effectiveDownlink = measuredThroughputMbps ?? connSnapshot.downlinkMbps;
     const isSlowNet =
       connSnapshot.effectiveType === 'slow-2g' ||
       connSnapshot.effectiveType === '2g' ||
       connSnapshot.effectiveType === '3g' ||
-      (connSnapshot.downlinkMbps !== null && connSnapshot.downlinkMbps < 2.2) ||
+      (effectiveDownlink !== null && effectiveDownlink < 2.2) ||
       (effectiveRtt !== null && effectiveRtt >= 300);
 
     const isVerySlowNet =
       connSnapshot.effectiveType === 'slow-2g' ||
-      (connSnapshot.downlinkMbps !== null && connSnapshot.downlinkMbps < 0.45) ||
+      (effectiveDownlink !== null && effectiveDownlink < 0.45) ||
       (effectiveRtt !== null && effectiveRtt >= 650);
 
     const isWestAfricaSlowHeuristic =
       WEST_AFRICA_COUNTRIES.has(countryCode) &&
       ((effectiveRtt !== null && effectiveRtt >= 220) ||
-        (connSnapshot.downlinkMbps !== null && connSnapshot.downlinkMbps < 3.5));
+        (effectiveDownlink !== null && effectiveDownlink < 3.5));
 
     const stallDemoted = Date.now() < stallDemotionUntil;
     const isUnknownNetwork =
-      connSnapshot.effectiveType === 'unknown' && connSnapshot.downlinkMbps === null;
+      connSnapshot.effectiveType === 'unknown' && effectiveDownlink === null;
 
     let resolvedQuality: ResolvedVideoQuality = isUnknownNetwork ? '480p' : '720p';
 
@@ -222,29 +256,33 @@ export function useNetworkProfile(options: {
     } else if (videoQuality === 'high') {
       resolvedQuality = '720p';
     } else {
-      // Automatic adaptive quality across all 6 tiers (144p -> 1080p)
+      // Automatic adaptive quality across all 6 tiers (144p -> 1080p) using real measured throughput
       if (isVerySlowNet) {
         resolvedQuality = '144p';
       } else if (
         connSnapshot.effectiveType === '2g' ||
-        (connSnapshot.downlinkMbps !== null && connSnapshot.downlinkMbps < 0.9) ||
+        (effectiveDownlink !== null && effectiveDownlink < 0.9) ||
         (effectiveRtt !== null && effectiveRtt >= 480)
       ) {
         resolvedQuality = '240p';
       } else if (
         connSnapshot.effectiveType === '3g' ||
-        (connSnapshot.downlinkMbps !== null && connSnapshot.downlinkMbps < 1.8) ||
+        (effectiveDownlink !== null && effectiveDownlink < 1.8) ||
         (effectiveRtt !== null && effectiveRtt >= 320)
       ) {
         resolvedQuality = '360p';
       } else if (
         isWestAfricaSlowHeuristic ||
-        (connSnapshot.downlinkMbps !== null && connSnapshot.downlinkMbps < 3.5) ||
+        (effectiveDownlink !== null && effectiveDownlink < 3.5) ||
         (effectiveRtt !== null && effectiveRtt >= 180) ||
         isUnknownNetwork
       ) {
         resolvedQuality = '480p';
-      } else if (connSnapshot.downlinkMbps !== null && connSnapshot.downlinkMbps >= 8 && (effectiveRtt === null || effectiveRtt < 110)) {
+      } else if (
+        effectiveDownlink !== null &&
+        effectiveDownlink >= 8 &&
+        (effectiveRtt === null || effectiveRtt < 110)
+      ) {
         resolvedQuality = '1080p';
       } else {
         resolvedQuality = '720p';
@@ -290,7 +328,7 @@ export function useNetworkProfile(options: {
     return {
       isOnline,
       effectiveType: connSnapshot.effectiveType,
-      downlinkMbps: connSnapshot.downlinkMbps,
+      downlinkMbps: effectiveDownlink,
       rttMs: effectiveRtt,
       saveData: connSnapshot.saveData,
       resolvedQuality,
@@ -305,6 +343,7 @@ export function useNetworkProfile(options: {
     isOnline,
     connSnapshot,
     measuredRttMs,
+    measuredThroughputMbps,
     stallDemotionUntil,
     dataSaver,
     lowBandwidthMode,

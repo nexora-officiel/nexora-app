@@ -55,6 +55,8 @@ type AuthScreen =
   | 'owner';
 
 const LAST_AUTH_STORAGE_KEY = 'nexora_last_auth_method';
+const LAST_EMAIL_STORAGE_KEY = 'nexora_last_login_email_v1';
+const LAST_PHONE_STORAGE_KEY = 'nexora_last_login_phone_v1';
 
 const MONTHS_FR_DISPLAY = [
   'janv.',
@@ -156,8 +158,20 @@ export function RegistrationModal({
     initialDisplayName === 'Invité' ? '' : initialDisplayName.slice(0, 30)
   );
   const [email, setEmail] = useState('');
-  const [phoneInput, setPhoneInput] = useState('');
-  const [loginIdentifier, setLoginIdentifier] = useState('');
+  const [phoneInput, setPhoneInput] = useState(() => {
+    try {
+      return localStorage.getItem(LAST_PHONE_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+  const [loginIdentifier, setLoginIdentifier] = useState(() => {
+    try {
+      return localStorage.getItem(LAST_EMAIL_STORAGE_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
 
   const initialDate = useMemo(() => getDefaultAdultDateParts(), []);
   const [birthDay, setBirthDay] = useState(initialDate.day);
@@ -183,6 +197,7 @@ export function RegistrationModal({
   });
   const [errorMsg, setErrorMsg] = useState('');
   const [infoMsg, setInfoMsg] = useState('');
+  const [showCreateHint, setShowCreateHint] = useState(false);
   const [verifying, setVerifying] = useState(false);
 
   const handleGoBack = useCallback(() => {
@@ -560,6 +575,11 @@ export function RegistrationModal({
 
   const handleLandingPhoneContinue = () => {
     setErrorMsg('');
+    setShowCreateHint(false);
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setErrorMsg('Pas de connexion Internet. Vérifiez votre réseau puis réessayez.');
+      return;
+    }
     const digits = phoneInput.replace(/\D/g, '');
     if (digits.length < 6) {
       setErrorMsg(`Saisissez votre numéro de téléphone (${activeCountry.dialCode}).`);
@@ -573,6 +593,11 @@ export function RegistrationModal({
     e.preventDefault();
     setErrorMsg('');
     setInfoMsg('');
+    setShowCreateHint(false);
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setErrorMsg('Pas de connexion Internet. Vérifiez votre réseau puis réessayez.');
+      return;
+    }
 
     if (screen === 'owner') {
       const cleanEmail = ownerEmail
@@ -717,11 +742,20 @@ export function RegistrationModal({
               password,
             };
 
-      const res = await apiFetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
+      const doAuthRequest = () =>
+        apiFetch(endpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+      let res: Response;
+      try {
+        res = await doAuthRequest();
+      } catch {
+        // Automatic single retry on brief mobile connection drop
+        await new Promise((r) => window.setTimeout(r, 450));
+        res = await doAuthRequest();
+      }
       const data = (await res.json().catch(() => null)) as {
         error?: string;
         ownerReserved?: boolean;
@@ -756,6 +790,12 @@ export function RegistrationModal({
           setScreen('owner');
           return;
         }
+        if (
+          res.status === 401 &&
+          (screen === 'phone_login' || screen === 'email_login')
+        ) {
+          setShowCreateHint(true);
+        }
         setErrorMsg(
           data?.error ||
             (screen === 'register'
@@ -765,11 +805,19 @@ export function RegistrationModal({
         return;
       }
 
-      saveLastMethod(
-        screen === 'phone_login' || (screen === 'register' && regMethod === 'phone')
-          ? 'phone'
-          : 'email'
-      );
+      const isPhoneAuth =
+        screen === 'phone_login' || (screen === 'register' && regMethod === 'phone');
+      saveLastMethod(isPhoneAuth ? 'phone' : 'email');
+      try {
+        if (isPhoneAuth && phoneInput.trim()) {
+          localStorage.setItem(LAST_PHONE_STORAGE_KEY, phoneInput.trim());
+        } else if (!isPhoneAuth) {
+          const usedEmail = (screen === 'register' ? email : loginIdentifier).trim();
+          if (usedEmail) localStorage.setItem(LAST_EMAIL_STORAGE_KEY, usedEmail);
+        }
+      } catch {
+        // Ignore storage errors
+      }
       setAuthToken(data.token);
       onComplete({
         role: data.user.role === 'owner' ? 'owner' : 'creator',
@@ -1542,12 +1590,34 @@ export function RegistrationModal({
                 </p>
               )}
               {errorMsg && (
-                <p
-                  role="alert"
-                  className="text-xs font-semibold text-[#FE2C55] bg-[#FE2C55]/10 px-3.5 py-2.5 rounded-2xl"
-                >
-                  {errorMsg}
-                </p>
+                <div className="space-y-1.5">
+                  <p
+                    role="alert"
+                    className="text-xs font-semibold text-[#FE2C55] bg-[#FE2C55]/10 px-3.5 py-2.5 rounded-2xl"
+                  >
+                    {errorMsg}
+                  </p>
+                  {showCreateHint && (screen === 'phone_login' || screen === 'email_login') && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowCreateHint(false);
+                        if (screen === 'phone_login') {
+                          startSignupFlow('phone');
+                        } else {
+                          const candidate = loginIdentifier.trim();
+                          startSignupFlow(
+                            'email',
+                            candidate.includes('@') ? candidate : undefined
+                          );
+                        }
+                      }}
+                      className="w-full text-center text-xs font-bold text-neutral-900 hover:underline py-1 cursor-pointer"
+                    >
+                      Nouveau sur NEXORA ? Créer un compte avec cet identifiant
+                    </button>
+                  )}
+                </div>
               )}
               <button
                 type="submit"

@@ -1,12 +1,14 @@
 import React, { useEffect, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowUpDown,
   ArrowUpRight,
   BarChart3,
   Bookmark,
   Briefcase,
   Calendar,
   Camera,
+  Check,
   ChevronDown,
   ChevronRight,
   Clapperboard,
@@ -15,9 +17,11 @@ import {
   Copy,
   Edit3,
   FileEdit,
+  FolderPlus,
   Gift,
   Grid3X3,
   Heart,
+  ListPlus,
   Loader2,
   LogIn,
   LogOut,
@@ -213,7 +217,76 @@ export function ProfileView({
   const [qrCopied, setQrCopied] = useState(false);
   const [manageMenuVideo, setManageMenuVideo] = useState<VideoPost | null>(null);
 
+  // Real persisted user note ("Comment ça va ?"), custom playlists, sort & banner state
+  const normHandleKey = (profile.handle || '@nexora').toLowerCase();
+  const noteStorageKey = `nexora_profile_note_${normHandleKey}`;
+  const playlistStorageKey = `nexora_playlists_${normHandleKey}`;
+  const expiredBannerKey = `nexora_expired_banner_${normHandleKey}`;
+
+  const [profileNote, setProfileNote] = useState<string>('');
+  const [noteModalOpen, setNoteModalOpen] = useState(false);
+  const [noteDraft, setNoteDraft] = useState('');
+  const [expiredBannerDismissed, setExpiredBannerDismissed] = useState(false);
+  const [videoSortOrder, setVideoSortOrder] = useState<'recent' | 'views'>('recent');
+  const [sortBarOpen, setSortBarOpen] = useState(false);
+  const [customPlaylists, setCustomPlaylists] = useState<
+    Array<{ id: string; name: string; videoIds: string[] }>
+  >([]);
+  const [selectedPlaylistKey, setSelectedPlaylistKey] = useState<string>('all');
+  const [playlistModalOpen, setPlaylistModalOpen] = useState(false);
+  const [newPlaylistName, setNewPlaylistName] = useState('');
+  const [activeEditPlaylistId, setActiveEditPlaylistId] = useState<string | null>(null);
+
+  useEffect(() => {
+    try {
+      setProfileNote(localStorage.getItem(noteStorageKey) || '');
+      setExpiredBannerDismissed(localStorage.getItem(expiredBannerKey) === '1');
+      const raw = localStorage.getItem(playlistStorageKey);
+      const parsed = raw ? JSON.parse(raw) : [];
+      setCustomPlaylists(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setProfileNote('');
+      setCustomPlaylists([]);
+      setExpiredBannerDismissed(false);
+    }
+    setSelectedPlaylistKey('all');
+  }, [noteStorageKey, playlistStorageKey, expiredBannerKey]);
+
+  const saveProfileNote = (nextNote: string) => {
+    const clean = nextNote.trim().slice(0, 60);
+    setProfileNote(clean);
+    try {
+      if (clean) localStorage.setItem(noteStorageKey, clean);
+      else localStorage.removeItem(noteStorageKey);
+    } catch {
+      // ignore storage errors
+    }
+    setNoteModalOpen(false);
+  };
+
+  const persistPlaylists = (
+    next: Array<{ id: string; name: string; videoIds: string[] }>
+  ) => {
+    setCustomPlaylists(next);
+    try {
+      localStorage.setItem(playlistStorageKey, JSON.stringify(next));
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const dismissExpiredBanner = () => {
+    setExpiredBannerDismissed(true);
+    try {
+      localStorage.setItem(expiredBannerKey, '1');
+    } catch {
+      // ignore storage errors
+    }
+  };
+
   useBackHandler(Boolean(manageMenuVideo), () => setManageMenuVideo(null));
+  useBackHandler(noteModalOpen, () => setNoteModalOpen(false));
+  useBackHandler(playlistModalOpen, () => setPlaylistModalOpen(false));
 
   useBackHandler(editOpen, () => setEditOpen(false));
   useBackHandler(Boolean(socialModalTab), () => setSocialModalTab(null));
@@ -257,9 +330,7 @@ export function ProfileView({
   const friendsCountDisplay = people.filter((p) => p.isFriend).length;
 
   const allMyVideos = videos.filter(
-    (v) =>
-      v.authorHandle.toLowerCase() === profile.handle.toLowerCase() ||
-      (profile.role === 'owner' && v.isOwner)
+    (v) => v.authorHandle.toLowerCase() === profile.handle.toLowerCase()
   );
   const myVideos = allMyVideos.filter((v) => v.visibility !== 'private');
   const myPrivateVideos = allMyVideos.filter((v) => v.visibility === 'private');
@@ -267,9 +338,54 @@ export function ProfileView({
   const savedVideos = videos.filter((v) => v.isBookmarked);
   const likedVideos = videos.filter((v) => v.isLiked);
 
+  const autoTagChips = React.useMemo(() => {
+    const map = new Map<string, number>();
+    for (const v of myVideos) {
+      const tags = (v.hashtags || []).map((t) => t.replace(/^#/, '').trim()).filter(Boolean);
+      for (const t of tags) {
+        const key = t.toLowerCase();
+        map.set(key, (map.get(key) || 0) + 1);
+      }
+      for (const cat of v.categories || []) {
+        if (cat === 'Pour toi' || cat === 'Suivis' || cat === 'LIVE') continue;
+        const key = cat.toLowerCase();
+        if (!map.has(key)) map.set(key, 1);
+      }
+    }
+    return Array.from(map.entries())
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6)
+      .map(([name]) => name);
+  }, [myVideos]);
+
+  const filteredMyVideos = React.useMemo(() => {
+    let list = [...myVideos];
+    if (selectedPlaylistKey.startsWith('pl:')) {
+      const plId = selectedPlaylistKey.slice(3);
+      const pl = customPlaylists.find((p) => p.id === plId);
+      if (pl) {
+        const idSet = new Set(pl.videoIds);
+        list = list.filter((v) => idSet.has(v.id));
+      }
+    } else if (selectedPlaylistKey.startsWith('tag:')) {
+      const tag = selectedPlaylistKey.slice(4).toLowerCase();
+      list = list.filter(
+        (v) =>
+          (v.hashtags || []).some((h) => h.replace(/^#/, '').toLowerCase() === tag) ||
+          (v.categories || []).some((c) => c.toLowerCase() === tag)
+      );
+    }
+    if (videoSortOrder === 'views') {
+      list.sort((a, b) => b.viewsCount - a.viewsCount);
+    } else {
+      list.sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+    }
+    return list;
+  }, [myVideos, selectedPlaylistKey, customPlaylists, videoSortOrder]);
+
   const displayedVideos =
     subTab === 'videos'
-      ? myVideos
+      ? filteredMyVideos
       : subTab === 'reposted'
         ? repostedVideos
         : subTab === 'saved'
@@ -278,7 +394,6 @@ export function ProfileView({
 
   const canManageVideo = (vid: VideoPost) => {
     if (!isAuthenticated) return false;
-    if (profile.role === 'owner') return true;
     return vid.authorHandle.toLowerCase() === profile.handle.toLowerCase();
   };
 
@@ -521,14 +636,22 @@ export function ProfileView({
             </div>
           </div>
 
-          {/* Right side: Large round avatar with thought bubble & cyan + button */}
+          {/* Right side: Large round avatar with editable note speech bubble & cyan + button */}
           <div className="relative shrink-0 pt-2">
             <button
               type="button"
-              onClick={onAddStoryClick}
-              className="absolute -top-2 right-0 z-10 px-2.5 py-1 rounded-xl bg-white border border-neutral-200 shadow-xs text-[10.5px] font-medium text-neutral-700 leading-tight whitespace-nowrap cursor-pointer"
+              onClick={() => {
+                setNoteDraft(profileNote);
+                setNoteModalOpen(true);
+              }}
+              aria-label="Modifier la note du profil"
+              className="absolute -top-3.5 right-1 z-10 max-w-[132px] px-2.5 py-1.5 rounded-2xl bg-white border border-neutral-200/90 shadow-sm text-[11px] font-medium text-neutral-700 leading-tight truncate cursor-pointer hover:bg-neutral-50 transition-colors"
             >
-              Quoi de neuf ?
+              {profileNote || 'Comment ça va ?'}
+              <span
+                aria-hidden="true"
+                className="absolute -bottom-1.5 right-5 w-2.5 h-2.5 bg-white border-r border-b border-neutral-200/90 rotate-45"
+              />
             </button>
             <button
               type="button"
@@ -790,7 +913,14 @@ export function ProfileView({
                 key={tab.id}
                 type="button"
                 aria-label={tab.label}
-                onClick={() => setSubTab(tab.id)}
+                onClick={() => {
+                  if (tab.id === 'videos' && subTab === 'videos') {
+                    setSortBarOpen((v) => !v);
+                  } else {
+                    setSortBarOpen(false);
+                    setSubTab(tab.id);
+                  }
+                }}
                 className={`relative h-11 flex items-center justify-center transition-colors cursor-pointer ${
                   active ? 'text-neutral-950' : 'text-neutral-400 hover:text-neutral-700'
                 }`}
@@ -807,6 +937,135 @@ export function ProfileView({
           })}
         </div>
       </div>
+
+      {/* Playlists / Category strip, sort toggle & dismissible private-videos banner (Vidéos tab) */}
+      {subTab === 'videos' && (
+        <div className="max-w-4xl mx-auto bg-white">
+          {sortBarOpen && (
+            <div className="px-3 py-2 border-b border-neutral-100 flex items-center gap-2 text-xs">
+              <ArrowUpDown className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+              <span className="text-neutral-500 font-medium">Trier :</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setVideoSortOrder('recent');
+                  setSortBarOpen(false);
+                }}
+                className={`h-7 px-2.5 rounded-full font-semibold cursor-pointer ${
+                  videoSortOrder === 'recent'
+                    ? 'bg-neutral-950 text-white'
+                    : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
+                }`}
+              >
+                Plus récentes
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setVideoSortOrder('views');
+                  setSortBarOpen(false);
+                }}
+                className={`h-7 px-2.5 rounded-full font-semibold cursor-pointer ${
+                  videoSortOrder === 'views'
+                    ? 'bg-neutral-950 text-white'
+                    : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
+                }`}
+              >
+                Plus vues
+              </button>
+            </div>
+          )}
+
+          {(myVideos.length > 0 || customPlaylists.length > 0) && (
+            <div className="px-3 py-2.5 flex items-center gap-2 overflow-x-auto no-scrollbar">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveEditPlaylistId(null);
+                  setPlaylistModalOpen(true);
+                }}
+                className="h-8 px-2.5 rounded-lg bg-[#F1F1F2] hover:bg-neutral-200 text-neutral-950 text-[12px] font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+              >
+                <ListPlus className="w-3.5 h-3.5 text-neutral-700" />
+                <span>Gérer les listes de lecture</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setSelectedPlaylistKey('all')}
+                className={`h-8 px-3 rounded-lg text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  selectedPlaylistKey === 'all'
+                    ? 'bg-neutral-950 text-white'
+                    : 'bg-[#F1F1F2] text-neutral-800 hover:bg-neutral-200'
+                }`}
+              >
+                Toutes
+              </button>
+
+              {customPlaylists.map((pl) => {
+                const key = `pl:${pl.id}`;
+                const active = selectedPlaylistKey === key;
+                return (
+                  <button
+                    key={pl.id}
+                    type="button"
+                    onClick={() => setSelectedPlaylistKey(active ? 'all' : key)}
+                    className={`h-8 px-3 rounded-lg text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-neutral-950 text-white'
+                        : 'bg-[#F1F1F2] text-neutral-800 hover:bg-neutral-200'
+                    }`}
+                  >
+                    {pl.name}
+                  </button>
+                );
+              })}
+
+              {autoTagChips.map((tag) => {
+                const key = `tag:${tag}`;
+                const active = selectedPlaylistKey === key;
+                return (
+                  <button
+                    key={tag}
+                    type="button"
+                    onClick={() => setSelectedPlaylistKey(active ? 'all' : key)}
+                    className={`h-8 px-3 rounded-lg text-[12px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                      active
+                        ? 'bg-neutral-950 text-white'
+                        : 'bg-[#F1F1F2] text-neutral-800 hover:bg-neutral-200'
+                    }`}
+                  >
+                    {tag}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {!expiredBannerDismissed && isAuthenticated && (
+            <div className="mx-3 mb-2 px-3 py-2 rounded-lg bg-[#F5F5F7] flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setSubTab('drafts')}
+                className="flex-1 min-w-0 flex items-center gap-2 text-left text-[11.5px] font-medium text-neutral-700 hover:text-neutral-950 cursor-pointer"
+              >
+                <TTLockIcon className="w-3.5 h-3.5 text-neutral-600 shrink-0" />
+                <span className="truncate">
+                  Consulte les Stories expirées dans «&nbsp;Tes vidéos privées&nbsp;»
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={dismissExpiredBanner}
+                aria-label="Fermer ce message"
+                className="w-6 h-6 rounded-full hover:bg-neutral-200/80 flex items-center justify-center text-neutral-500 shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Content Grid — tight edge-to-edge 3:4 grid matching reference screenshot */}
       <div className="max-w-4xl mx-auto p-0 sm:p-4">
@@ -2204,6 +2463,246 @@ export function ProfileView({
               >
                 Ouvrir les statistiques Nexora Studio
               </button>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Editable Profile Status Note Modal ("Comment ça va ?") */}
+      {noteModalOpen && (
+        <div
+          onClick={() => setNoteModalOpen(false)}
+          className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-sm bg-white text-neutral-950 rounded-t-3xl sm:rounded-3xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-4 shadow-2xl"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-base">
+                Ta note de profil
+              </h3>
+              <button
+                type="button"
+                onClick={() => setNoteModalOpen(false)}
+                aria-label="Fermer"
+                className="w-8 h-8 rounded-full hover:bg-neutral-100 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-neutral-500">
+              Partage une courte pensée visible au-dessus de ta photo de profil.
+            </p>
+            <input
+              type="text"
+              maxLength={60}
+              value={noteDraft}
+              onChange={(e) => setNoteDraft(e.target.value)}
+              placeholder="Comment ça va ?"
+              autoFocus
+              className="w-full h-11 px-3.5 rounded-xl bg-neutral-100 border border-neutral-200 text-sm text-neutral-950 placeholder:text-neutral-400 focus:outline-none focus:border-neutral-950"
+            />
+            <div className="flex items-center justify-between text-[11px] text-neutral-400">
+              <button
+                type="button"
+                onClick={() => {
+                  setNoteModalOpen(false);
+                  onAddStoryClick();
+                }}
+                className="font-semibold text-[#FE2C55] hover:underline cursor-pointer"
+              >
+                Ou publier une Story
+              </button>
+              <span className="tabular-nums">{noteDraft.length}/60</span>
+            </div>
+            <div className="flex items-center gap-2">
+              {profileNote && (
+                <button
+                  type="button"
+                  onClick={() => saveProfileNote('')}
+                  className="h-11 px-4 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-sm font-semibold text-neutral-700 cursor-pointer"
+                >
+                  Effacer
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => saveProfileNote(noteDraft)}
+                className="flex-1 h-11 rounded-xl bg-neutral-950 hover:bg-neutral-800 text-white text-sm font-bold cursor-pointer"
+              >
+                Enregistrer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Playlists Manager Modal ("Gérer les listes de lecture") */}
+      {playlistModalOpen && (() => {
+        const editingPl = customPlaylists.find((p) => p.id === activeEditPlaylistId) || null;
+        return (
+          <div
+            onClick={() => setPlaylistModalOpen(false)}
+            className="fixed inset-0 z-50 bg-black/55 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full sm:max-w-md max-h-[82dvh] bg-white text-neutral-950 rounded-t-3xl sm:rounded-3xl p-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] flex flex-col gap-4 shadow-2xl overflow-hidden"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="font-display font-bold text-base inline-flex items-center gap-2">
+                  <FolderPlus className="w-4.5 h-4.5 text-[#FE2C55]" />
+                  <span>
+                    {editingPl ? editingPl.name : 'Listes de lecture'}
+                  </span>
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setPlaylistModalOpen(false)}
+                  aria-label="Fermer"
+                  className="w-8 h-8 rounded-full hover:bg-neutral-100 flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {!editingPl ? (
+                <>
+                  <form
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const clean = newPlaylistName.trim().slice(0, 30);
+                      if (!clean) return;
+                      const created = {
+                        id: `pl_${Date.now()}`,
+                        name: clean,
+                        videoIds: [],
+                      };
+                      persistPlaylists([created, ...customPlaylists]);
+                      setNewPlaylistName('');
+                      setActiveEditPlaylistId(created.id);
+                    }}
+                    className="flex items-center gap-2"
+                  >
+                    <input
+                      type="text"
+                      value={newPlaylistName}
+                      onChange={(e) => setNewPlaylistName(e.target.value)}
+                      placeholder="Nom de la liste (ex. Football)"
+                      maxLength={30}
+                      className="flex-1 h-10 px-3 rounded-xl bg-neutral-100 border border-neutral-200 text-sm focus:outline-none focus:border-neutral-950"
+                    />
+                    <button
+                      type="submit"
+                      className="h-10 px-4 rounded-xl bg-neutral-950 hover:bg-neutral-800 text-white text-xs font-bold whitespace-nowrap cursor-pointer"
+                    >
+                      Créer
+                    </button>
+                  </form>
+
+                  <div className="flex-1 overflow-y-auto space-y-2 pr-0.5">
+                    {customPlaylists.length === 0 ? (
+                      <p className="text-xs text-neutral-500 text-center py-8">
+                        Crée une liste pour regrouper tes vidéos par thème.
+                      </p>
+                    ) : (
+                      customPlaylists.map((pl) => (
+                        <div
+                          key={pl.id}
+                          className="p-3 rounded-xl bg-neutral-50 border border-neutral-200/80 flex items-center justify-between gap-2"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => setActiveEditPlaylistId(pl.id)}
+                            className="flex-1 min-w-0 text-left cursor-pointer"
+                          >
+                            <div className="text-sm font-bold text-neutral-950 truncate">
+                              {pl.name}
+                            </div>
+                            <div className="text-[11px] text-neutral-500">
+                              {pl.videoIds.length} vidéo{pl.videoIds.length > 1 ? 's' : ''}
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              persistPlaylists(customPlaylists.filter((x) => x.id !== pl.id));
+                              if (selectedPlaylistKey === `pl:${pl.id}`) {
+                                setSelectedPlaylistKey('all');
+                              }
+                            }}
+                            aria-label={`Supprimer ${pl.name}`}
+                            className="w-8 h-8 rounded-full hover:bg-rose-50 text-neutral-400 hover:text-[#FE2C55] flex items-center justify-center cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setActiveEditPlaylistId(null)}
+                    className="self-start text-xs font-semibold text-neutral-600 hover:text-neutral-950 cursor-pointer"
+                  >
+                    ← Toutes les listes
+                  </button>
+                  <p className="text-xs text-neutral-500">
+                    Sélectionne les vidéos à inclure dans cette liste :
+                  </p>
+                  <div className="flex-1 overflow-y-auto space-y-1.5 pr-0.5">
+                    {myVideos.length === 0 ? (
+                      <p className="text-xs text-neutral-500 text-center py-6">
+                        Publie d&apos;abord une vidéo pour l&apos;ajouter ici.
+                      </p>
+                    ) : (
+                      myVideos.map((vid) => {
+                        const included = editingPl.videoIds.includes(vid.id);
+                        return (
+                          <button
+                            key={vid.id}
+                            type="button"
+                            onClick={() => {
+                              const nextIds = included
+                                ? editingPl.videoIds.filter((id) => id !== vid.id)
+                                : [...editingPl.videoIds, vid.id];
+                              persistPlaylists(
+                                customPlaylists.map((p) =>
+                                  p.id === editingPl.id ? { ...p, videoIds: nextIds } : p
+                                )
+                              );
+                            }}
+                            className={`w-full p-2.5 rounded-xl border flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
+                              included
+                                ? 'bg-neutral-950 border-neutral-950 text-white'
+                                : 'bg-white border-neutral-200 text-neutral-900 hover:bg-neutral-50'
+                            }`}
+                          >
+                            <span className="text-xs font-semibold truncate">
+                              {vid.title || vid.description || 'Vidéo NEXORA'}
+                            </span>
+                            {included && <Check className="w-4 h-4 shrink-0" />}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPlaylistKey(`pl:${editingPl.id}`);
+                      setPlaylistModalOpen(false);
+                    }}
+                    className="w-full h-11 rounded-xl bg-[#FE2C55] hover:bg-[#e8244b] text-white text-sm font-bold cursor-pointer"
+                  >
+                    Afficher cette liste
+                  </button>
+                </>
+              )}
             </div>
           </div>
         );
