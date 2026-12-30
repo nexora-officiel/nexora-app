@@ -117,7 +117,9 @@ export function AdminDashboardView({
 
   const handleUpdateUser = async (
     handle: string,
-    patch: Partial<Pick<AdminUserSummary, 'isSuspended' | 'isVerified' | 'monetizationEnabled'>>
+    patch: Partial<
+      Pick<AdminUserSummary, 'isSuspended' | 'isVerified' | 'monetizationEnabled' | 'isAdmin'>
+    >
   ) => {
     try {
       const res = await apiFetch(`/api/admin/users/${encodeURIComponent(handle)}`, {
@@ -402,6 +404,11 @@ export function AdminDashboardView({
                           Propriétaire
                         </span>
                       )}
+                      {u.role !== 'owner' && u.isAdmin && (
+                        <span className="text-[11px] font-semibold text-indigo-600">
+                          Admin
+                        </span>
+                      )}
                       {u.isSuspended && (
                         <span className="text-[11px] font-semibold text-red-600">
                           Suspendu
@@ -444,6 +451,19 @@ export function AdminDashboardView({
                         }`}
                       >
                         {u.monetizationEnabled ? 'Monétisé' : 'Monét. off'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleUpdateUser(u.handle, { isAdmin: !u.isAdmin })
+                        }
+                        className={`h-8 px-2.5 rounded-lg text-[11px] font-semibold cursor-pointer ${
+                          u.isAdmin
+                            ? 'bg-indigo-100 text-indigo-700'
+                            : 'bg-neutral-100 text-neutral-700 hover:bg-neutral-200'
+                        }`}
+                      >
+                        {u.isAdmin ? 'Admin ✓' : 'Nommer Admin'}
                       </button>
                       <button
                         type="button"

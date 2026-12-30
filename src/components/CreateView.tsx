@@ -4,9 +4,12 @@ import {
   AlignLeft,
   ArrowUpCircle,
   AtSign,
+  BarChart2,
   BookmarkPlus,
   Camera,
   Check,
+  HelpCircle,
+  Subtitles,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -63,12 +66,13 @@ import {
   Zap,
   ZapOff,
 } from 'lucide-react';
-import { CreateMode, DraftPost, LiveLaunchConfig, LiveMode, VideoPost } from '../types/nexora';
-import { SOUND_LIBRARY } from '../data/initialFeed';
+import { CreateMode, DraftPost, LiveLaunchConfig, LiveMode, SoundTrack, VideoPost } from '../types/nexora';
 import { GAME_CATEGORIES, getLiveModeDef } from '../data/livePresets';
-import { SvgLayerEditor } from './SvgLayerEditor';
 import { NexoraAvatarCrest } from './NexoraLogo';
+import { SoundPickerSheet } from './SoundPickerSheet';
+import { VoiceoverMixerSheet } from './VoiceoverMixerSheet';
 import {
+  apiFetch,
   captureVideoThumbnailBlob,
   ensureActiveSession,
   getAuthToken,
@@ -104,16 +108,101 @@ import {
 } from '../data/videoStudioPresets';
 import { StudioFiltersGallery, StudioTemplatesGallery } from './StudioLooksPanel';
 
+export interface BackgroundPublishJob {
+  mode: CreateMode;
+  title?: string;
+  description: string;
+  hashtags?: string[];
+  musicTitle: string;
+  soundId?: string;
+  soundUrl?: string;
+  originalVolume?: number;
+  musicVolume?: number;
+  voiceoverVolume?: number;
+  imageUrl?: string;
+  videoUrl?: string;
+  thumbnailUrl?: string;
+  videoWidth?: number;
+  videoHeight?: number;
+  svgMarkup?: string;
+  textOverlay?: string;
+  filterCss?: string;
+  templateLabel?: string;
+  stickers?: string[];
+  playbackSpeed?: number;
+  visibility?: 'everyone' | 'friends' | 'private';
+  allowComments?: boolean;
+  allowDuet?: boolean;
+  allowStitch?: boolean;
+  coverLabel?: string;
+  effectLabel?: string;
+  duetFromHandle?: string;
+  locationLabel?: string;
+  externalLink?: string;
+  isSponsored?: boolean;
+  replyToComment?: {
+    commentId: string;
+    authorHandle: string;
+    text: string;
+  };
+  autoCaptions?: string;
+  poll?: {
+    question: string;
+    options: string[];
+    votes: number[];
+  };
+  questionSticker?: {
+    prompt: string;
+  };
+  durationSec: number;
+  rawBlob?: Blob;
+  rawContentType?: string;
+  initialProgress?: number;
+  activeUploadPromise?: Promise<{
+    ok: boolean;
+    url?: string;
+    thumbnailUrl?: string;
+    durationSec?: number;
+    width?: number;
+    height?: number;
+    mediaType?: 'video' | 'image';
+    error?: string;
+  }>;
+  attachProgressListener?: (cb: (pct: number) => void) => void;
+  studioProcessPayload?: {
+    isTrimmed: boolean;
+    trimStart: number;
+    trimEnd?: number;
+    extraClips: Array<{ url: string }>;
+    speed: number;
+    originalVolume: number;
+    musicUrl?: string;
+    musicVolume: number;
+    voiceoverUrl?: string;
+    voiceoverVolume: number;
+    duetMode?: 'duo' | 'collage';
+    duetVideoUrl?: string;
+  };
+}
+
 interface CreateViewProps {
   drafts: DraftPost[];
   initialDraft?: DraftPost | null;
   initialMode?: CreateMode;
+  initialSound?: SoundTrack | null;
+  onClearInitialSound?: () => void;
+  initialHashtag?: string | null;
+  onClearInitialHashtag?: () => void;
   duetSource?: { mode: 'duo' | 'collage'; video: VideoPost } | null;
   onClearDuetSource?: () => void;
+  initialReplyComment?: { commentId: string; authorHandle: string; text: string } | null;
+  onClearInitialReplyComment?: () => void;
   currentUserAvatar?: string;
   currentUserName?: string;
   currentUserHandle?: string;
   currentUserVerified?: boolean;
+  currentUserFollowers?: number;
+  currentUserIsOwner?: boolean;
   suggestedHandles?: string[];
   isAuthenticated: boolean;
   onRequireAuth: () => void;
@@ -125,6 +214,11 @@ interface CreateViewProps {
     description: string;
     hashtags?: string[];
     musicTitle: string;
+    soundId?: string;
+    soundUrl?: string;
+    originalVolume?: number;
+    musicVolume?: number;
+    voiceoverVolume?: number;
     imageUrl?: string;
     videoUrl?: string;
     thumbnailUrl?: string;
@@ -146,8 +240,23 @@ interface CreateViewProps {
     locationLabel?: string;
     externalLink?: string;
     isSponsored?: boolean;
+    replyToComment?: {
+      commentId: string;
+      authorHandle: string;
+      text: string;
+    };
+    autoCaptions?: string;
+    poll?: {
+      question: string;
+      options: string[];
+      votes: number[];
+    };
+    questionSticker?: {
+      prompt: string;
+    };
     durationSec: number;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onQueueBackgroundPublish?: (job: BackgroundPublishJob) => void;
   onPublishStory: (payload: {
     mediaType: 'image' | 'video' | 'text';
     imageUrl?: string;
@@ -161,10 +270,9 @@ interface CreateViewProps {
   onClose: () => void;
 }
 
-const MAIN_TABS: Array<{ id: 'LIVE' | 'CAMÉRA' | 'CRÉER'; label: string }> = [
+const MAIN_TABS: Array<{ id: 'LIVE' | 'CAMÉRA'; label: string }> = [
   { id: 'LIVE', label: 'LIVE' },
   { id: 'CAMÉRA', label: 'CAMÉRA' },
-  { id: 'CRÉER', label: 'CRÉER' },
 ];
 
 const CAMERA_SUB_STRIP: Array<{
@@ -183,47 +291,47 @@ const CAMERA_SUB_STRIP: Array<{
 const QUICK_EFFECT_CIRCLES: Array<{
   id: string;
   label: string;
-  image: string;
-  objectPos: string;
+  short: string;
+  swatchClass: string;
   css: string;
   filterId?: string;
 }> = [
   {
     id: 'none',
     label: 'Normal',
-    image: '/assets/images/creator-filming.jpg',
-    objectPos: '58% 22%',
+    short: 'Off',
+    swatchClass: 'bg-neutral-800',
     css: '',
   },
   {
     id: 'golden-halo',
     label: 'Noir & Blanc',
-    image: '/assets/images/creator-filming.jpg',
-    objectPos: '58% 22%',
+    short: 'N&B',
+    swatchClass: 'bg-gradient-to-br from-neutral-100 via-neutral-500 to-black',
     css: 'grayscale(1) contrast(1.18) brightness(1.04)',
     filterId: 'cinema-35mm',
   },
   {
     id: 'studio-glow',
     label: 'Doré',
-    image: '/assets/images/creators-collab.jpg',
-    objectPos: '42% 28%',
+    short: 'Doré',
+    swatchClass: 'bg-gradient-to-br from-amber-200 via-amber-500 to-orange-700',
     css: 'brightness(1.08) sepia(0.24) saturate(1.3)',
     filterId: 'afro-luxe',
   },
   {
     id: 'prism-cyan',
     label: 'Éclat',
-    image: '/assets/images/creators-collab.jpg',
-    objectPos: '63% 26%',
+    short: 'Éclat',
+    swatchClass: 'bg-gradient-to-br from-[#25F4EE] via-sky-500 to-indigo-700',
     css: 'brightness(1.14) contrast(1.08) saturate(1.18)',
     filterId: 'eclat-peau',
   },
   {
     id: 'retro-grain',
     label: 'Néon',
-    image: '/assets/images/video-quality.jpg',
-    objectPos: '50% 30%',
+    short: 'Néon',
+    swatchClass: 'bg-gradient-to-br from-[#FE2C55] via-fuchsia-600 to-violet-800',
     css: 'hue-rotate(14deg) saturate(1.45) contrast(1.12)',
     filterId: 'neon-abidjan',
   },
@@ -235,24 +343,34 @@ const STICKER_OPTIONS = ['⚽', '🔥', '🏆', '⚡', '🎯', '👑', '🎶', '
 const PUBLISH_HASHTAGS = ['#NEXORA', '#PourToi', '#Creation', '#Tendance', '#Musique', '#Viral'];
 const TEXT_COLORS = ['#FFFFFF', '#000000', '#25F4EE', '#FE2C55', '#FACC15'] as const;
 
-const SPEEDS = [0.5, 1, 1.5, 2] as const;
+const SPEEDS = [0.3, 0.5, 1, 2, 3] as const;
+const formatSpeedFr = (s: number) => `${String(s).replace('.', ',')}x`;
 
 export function CreateView({
   drafts,
   initialDraft,
   initialMode,
+  initialSound,
+  onClearInitialSound,
+  initialHashtag,
+  onClearInitialHashtag,
   duetSource,
   onClearDuetSource,
+  initialReplyComment,
+  onClearInitialReplyComment,
   currentUserAvatar,
   currentUserName,
   currentUserHandle,
   currentUserVerified,
+  currentUserFollowers = 0,
+  currentUserIsOwner = false,
   suggestedHandles = [],
   isAuthenticated,
   onRequireAuth,
   onSessionExpired,
   onStartLive,
   onPublish,
+  onQueueBackgroundPublish,
   onPublishStory,
   onSaveDraft,
   onLoadDraft,
@@ -271,6 +389,17 @@ export function CreateView({
   const [liveQuality, setLiveQuality] = useState<'720p' | '1080p'>('720p');
   const [liveGoalTrigger, setLiveGoalTrigger] = useState<number>(0);
   const [liveSafetyTipOpen, setLiveSafetyTipOpen] = useState<boolean>(false);
+  const [minLiveFollowers, setMinLiveFollowers] = useState<number>(1000);
+  useEffect(() => {
+    fetch('/api/rules')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d: { minFollowersForLive?: number } | null) => {
+        if (d && typeof d.minFollowersForLive === 'number' && d.minFollowersForLive >= 0) {
+          setMinLiveFollowers(d.minFollowersForLive);
+        }
+      })
+      .catch(() => {});
+  }, []);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
   const [selectedFilterId, setSelectedFilterId] = useState('none');
   const [filterIntensity, setFilterIntensity] = useState<number>(90);
@@ -302,16 +431,32 @@ export function CreateView({
     initialDraft?.description ??
       (duetSource
         ? `#${duetSource.mode === 'duo' ? 'Duo' : 'Collage'} avec ${duetSource.video.authorHandle} #NEXORA`
-        : '')
+        : initialHashtag
+          ? `${initialHashtag.startsWith('#') ? initialHashtag : `#${initialHashtag}`} `
+          : '')
   );
   const [textOverlay, setTextOverlay] = useState(
     initialDraft?.textOverlay ?? ''
   );
+  const [selectedSoundTrack, setSelectedSoundTrack] = useState<SoundTrack | null>(
+    initialSound ?? null
+  );
   const [selectedSound, setSelectedSound] = useState(
     initialDraft?.musicTitle ??
+      initialSound?.title ??
       duetSource?.video.musicTitle ??
-      SOUND_LIBRARY[0].title
+      'Son original'
   );
+  const [originalVolume, setOriginalVolume] = useState<number>(1);
+  const [musicVolume, setMusicVolume] = useState<number>(0.8);
+  const [voiceoverVolume, setVoiceoverVolume] = useState<number>(1);
+  const [voiceoverUrl, setVoiceoverUrl] = useState<string | undefined>(undefined);
+  const [mixerSheetOpen, setMixerSheetOpen] = useState(false);
+  const [extraClips, setExtraClips] = useState<Array<{ id: string; url: string; label: string }>>([]);
+  const [addingClip, setAddingClip] = useState(false);
+  const [processingVideo, setProcessingVideo] = useState(false);
+  const previewMusicAudioRef = useRef<HTMLAudioElement | null>(null);
+  const previewVoiceAudioRef = useRef<HTMLAudioElement | null>(null);
 
   // TikTok Publish Sheet Settings
   const [visibility, setVisibility] = useState<'everyone' | 'friends' | 'private'>(
@@ -366,7 +511,7 @@ export function CreateView({
   const [textPosition, setTextPosition] = useState<'top' | 'center' | 'bottom'>('center');
   const [textStyle, setTextStyle] = useState<'box' | 'plain' | 'accent'>('box');
   const [textColor, setTextColor] = useState<string>('#FFFFFF');
-  const [zoomLevel, setZoomLevel] = useState<number>(0.5);
+  const [zoomLevel, setZoomLevel] = useState<number>(1);
   const [hwZoomRange, setHwZoomRange] = useState<{ min: number; max: number } | null>(null);
   const [hwZoomActive, setHwZoomActive] = useState<boolean>(false);
   const [screenTorch, setScreenTorch] = useState(false);
@@ -379,6 +524,13 @@ export function CreateView({
   const [templatesTrayOpen, setTemplatesTrayOpen] = useState(false);
   const [effectsTrayOpen, setEffectsTrayOpen] = useState(false);
   const [stickersTrayOpen, setStickersTrayOpen] = useState(false);
+  const [interactiveTray, setInteractiveTray] = useState<'none' | 'captions' | 'poll' | 'question'>('none');
+  const [autoCaptionsText, setAutoCaptionsText] = useState('');
+  const [captionsListening, setCaptionsListening] = useState(false);
+  const [pollQuestion, setPollQuestion] = useState('');
+  const [pollOpt1, setPollOpt1] = useState('');
+  const [pollOpt2, setPollOpt2] = useState('');
+  const [questionPrompt, setQuestionPrompt] = useState('');
   const [publishSheetOpen, setPublishSheetOpen] = useState(false);
   const [publishPanel, setPublishPanel] = useState<'none' | 'cover' | 'hashtags' | 'mentions' | 'disclosure' | 'location' | 'link' | 'visibility' | 'options' | 'share'>('none');
   const [locationLabel, setLocationLabel] = useState('');
@@ -426,6 +578,8 @@ export function CreateView({
   const [statusTone, setStatusTone] = useState<'info' | 'error' | 'success'>('info');
   const statusTimerRef = useRef<number | null>(null);
   const lastUploadRef = useRef<{ blob: Blob; contentType: string } | null>(null);
+  const activeUploadPromiseRef = useRef<BackgroundPublishJob['activeUploadPromise'] | null>(null);
+  const activeUploadProgressCbRef = useRef<((pct: number) => void) | null>(null);
   const localPreviewVideoRef = useRef<string | undefined>(undefined);
   const [cameraActive, setCameraActive] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
@@ -462,12 +616,14 @@ export function CreateView({
   };
 
   const [cameraError, setCameraError] = useState<boolean>(false);
+  const [previewUseRemoteFallback, setPreviewUseRemoteFallback] = useState(false);
+  const nativeCameraInputRef = useRef<HTMLInputElement | null>(null);
   const startingCameraRef = useRef<Promise<boolean> | null>(null);
   const cameraStageRef = useRef<HTMLDivElement | null>(null);
   const ambientPreviewVideoRef = useRef<HTMLVideoElement | null>(null);
   const pinchStartDistRef = useRef<number | null>(null);
-  const pinchStartZoomRef = useRef<number>(0.5);
-  const zoomLevelRef = useRef<number>(0.5);
+  const pinchStartZoomRef = useRef<number>(1);
+  const zoomLevelRef = useRef<number>(1);
   const hwZoomRangeRef = useRef<{ min: number; max: number } | null>(null);
 
   const activeFilter =
@@ -521,8 +677,8 @@ export function CreateView({
     }
   }, [cameraActive, mode]);
 
-  // Auto-start the real full-screen phone camera immediately when entering CreateView (like TikTok),
-  // remembering granted state and keeping the stream warm while switching durations/PHOTO/TEXTE.
+  // Auto-start the real full-screen phone camera immediately when entering CreateView,
+  // keeping the stream warm while switching durations or tools.
   useEffect(() => {
     const isMediaLoaded = Boolean(uploadedVideoUrl || localPreviewVideo || uploadedImage);
     if (mode === 'CRÉER' || isMediaLoaded) {
@@ -532,6 +688,17 @@ export function CreateView({
     if (!streamRef.current && !cameraActive) {
       void startCameraStream(facingMode);
     }
+    const handleResumeCamera = () => {
+      if (!document.hidden && !streamRef.current && !isMediaLoaded) {
+        void startCameraStream(facingMode);
+      }
+    };
+    document.addEventListener('visibilitychange', handleResumeCamera);
+    window.addEventListener('focus', handleResumeCamera);
+    return () => {
+      document.removeEventListener('visibilitychange', handleResumeCamera);
+      window.removeEventListener('focus', handleResumeCamera);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, uploadedVideoUrl, localPreviewVideo, uploadedImage]);
 
@@ -568,8 +735,43 @@ export function CreateView({
   useEffect(() => {
     if (uploadedPreviewVideoRef.current) {
       uploadedPreviewVideoRef.current.playbackRate = playbackSpeed;
+      uploadedPreviewVideoRef.current.volume = Math.max(0, Math.min(1, originalVolume));
     }
-  }, [playbackSpeed, uploadedVideoUrl, localPreviewVideo]);
+  }, [playbackSpeed, originalVolume]);
+
+  // Synchronize added music track and recorded voiceover live during video preview
+  useEffect(() => {
+    const musicUrl = selectedSoundTrack?.audioUrl;
+    if (musicUrl && previewPlaying && !previewMuted && musicVolume > 0.01) {
+      const mAudio = previewMusicAudioRef.current || new Audio();
+      previewMusicAudioRef.current = mAudio;
+      if (!mAudio.src.endsWith(musicUrl)) {
+        mAudio.src = musicUrl;
+        mAudio.loop = true;
+      }
+      mAudio.volume = Math.max(0, Math.min(1, musicVolume));
+      void mAudio.play().catch(() => {});
+    } else if (previewMusicAudioRef.current) {
+      previewMusicAudioRef.current.pause();
+    }
+
+    if (voiceoverUrl && previewPlaying && !previewMuted && voiceoverVolume > 0.01) {
+      const vAudio = previewVoiceAudioRef.current || new Audio();
+      previewVoiceAudioRef.current = vAudio;
+      if (!vAudio.src.endsWith(voiceoverUrl)) {
+        vAudio.src = voiceoverUrl;
+      }
+      vAudio.volume = Math.max(0, Math.min(1, voiceoverVolume));
+      void vAudio.play().catch(() => {});
+    } else if (previewVoiceAudioRef.current) {
+      previewVoiceAudioRef.current.pause();
+    }
+
+    return () => {
+      previewMusicAudioRef.current?.pause();
+      previewVoiceAudioRef.current?.pause();
+    };
+  }, [selectedSoundTrack?.audioUrl, voiceoverUrl, previewPlaying, previewMuted, musicVolume, voiceoverVolume]);
 
   const uploadBinaryMedia = async (blob: Blob, contentType: string, silentIfUnauth = false) => {
     const hasLocalAuth = isAuthenticated || Boolean(getAuthToken());
@@ -600,27 +802,26 @@ export function CreateView({
     setUploadFailed(false);
     setUploadingMedia(true);
     setUploadProgress(5);
-    showStatus(
-      isVideoUpload && blob.size > 10 * 1024 * 1024
-        ? 'Envoi de votre vidéo (compression automatique activée)...'
-        : 'Envoi du média vers NEXORA...',
-      'info'
-    );
-    try {
-      const { status, ok, isProxyRedirect, data } = await uploadMediaWithProgress(
-        blob,
-        contentType,
-        (pct) => setUploadProgress(Math.max(5, pct)),
-        { bucket: targetBucket }
-      );
+    const task = (async (): Promise<NonNullable<BackgroundPublishJob['activeUploadPromise']> extends Promise<infer T> ? T : never> => {
+      try {
+        const handlePct = (pct: number) => {
+          const clamped = Math.max(5, pct);
+          setUploadProgress(clamped);
+          activeUploadProgressCbRef.current?.(clamped);
+        };
+        const { status, ok, isProxyRedirect, data } = await uploadMediaWithProgress(
+          blob,
+          contentType,
+          handlePct,
+          { bucket: targetBucket }
+        );
 
       if (isProxyRedirect) {
         setUploadFailed(true);
-        showStatus(
-          'Envoi bloqué par une redirection navigateur (cookie de prévisualisation). Rechargez dans AI Studio ou déployez sur Render.',
-          'error'
-        );
-        return;
+        const msg =
+          'Envoi bloqué par une redirection navigateur (cookie de prévisualisation). Rechargez dans AI Studio ou déployez sur Render.';
+        showStatus(msg, 'error');
+        return { ok: false, error: msg };
       }
 
       if (status === 401) {
@@ -630,7 +831,7 @@ export function CreateView({
           const retryRes = await uploadMediaWithProgress(
             blob,
             contentType,
-            (pct) => setUploadProgress(Math.max(5, pct)),
+            handlePct,
             { bucket: targetBucket }
           );
           if (retryRes.ok && retryRes.data?.url) {
@@ -670,51 +871,59 @@ export function CreateView({
               if (rData.width && rData.height) {
                 setFitMode(getMediaFitMode(rData.width, rData.height));
               }
-              showStatus('Vidéo prête ! Ajustez le montage puis publiez.', 'success', 2600);
+              showStatus(null);
             } else {
               setUploadedImage(rData.url);
               setThumbnailUrl(rData.url);
               setUploadedVideoUrl(undefined);
               setMediaMeta((prev) => (prev ? { ...prev, sizeBytes: blob.size } : null));
-              showStatus('Photo prête à être publiée !', 'success', 2600);
+              showStatus('Photo prête à être publiée !', 'success', 2000);
             }
-            return;
+            return {
+              ok: true,
+              url: rData.url,
+              thumbnailUrl: rData.thumbnailUrl,
+              durationSec: rData.durationSec,
+              width: rData.width,
+              height: rData.height,
+              mediaType: rData.mediaType === 'video' ? 'video' : 'image',
+            };
           }
           if (retryRes.status !== 401) {
             setUploadFailed(true);
-            showStatus(
-              retryRes.data?.error || 'Échec de l’envoi du fichier. Appuyez sur Réessayer.',
-              'error'
-            );
-            return;
+            const msg = retryRes.data?.error || 'Échec de l’envoi du fichier.';
+            showStatus(msg, 'error');
+            return { ok: false, error: msg };
           }
         }
         if (refreshed.networkError) {
           setUploadFailed(true);
-          showStatus('Connexion interrompue pendant l’envoi. Appuyez sur Réessayer.', 'error');
-          return;
+          const msg = 'Connexion interrompue pendant l’envoi.';
+          showStatus(msg, 'error');
+          return { ok: false, error: msg };
         }
         setUploadFailed(true);
-        showStatus('Session expirée : reconnectez-vous pour finaliser l’envoi (votre vidéo est conservée).', 'error');
+        const msg = 'Session expirée : reconnectez-vous pour finaliser l’envoi.';
+        showStatus(msg, 'error');
         onSessionExpired?.();
         onRequireAuth();
-        return;
+        return { ok: false, error: msg };
       }
 
       if (status === 413) {
         setUploadFailed(false);
         lastUploadRef.current = null;
-        showStatus('Fichier trop volumineux (maximum 250 Mo pour une vidéo).', 'error');
-        return;
+        const msg = 'Fichier trop volumineux (maximum 250 Mo pour une vidéo).';
+        showStatus(msg, 'error');
+        return { ok: false, error: msg };
       }
 
       if (!ok || !data?.url) {
         setUploadFailed(true);
-        showStatus(
-          data?.error || 'Échec de l’envoi du fichier. Vérifiez le format (MP4, WebM, MOV, JPG, PNG).',
-          'error'
-        );
-        return;
+        const msg =
+          data?.error || 'Échec de l’envoi du fichier. Vérifiez le format (MP4, WebM, MOV, JPG, PNG).';
+        showStatus(msg, 'error');
+        return { ok: false, error: msg };
       }
 
       lastUploadRef.current = null;
@@ -753,26 +962,36 @@ export function CreateView({
         if (data.width && data.height) {
           setFitMode(getMediaFitMode(data.width, data.height));
         }
-        showStatus('Vidéo prête ! Ajustez le montage puis publiez.', 'success', 2600);
+        showStatus(null);
       } else {
         setUploadedImage(data.url);
         setThumbnailUrl(data.url);
         setUploadedVideoUrl(undefined);
         setMediaMeta((prev) => (prev ? { ...prev, sizeBytes: blob.size } : null));
-        showStatus('Photo prête à être publiée !', 'success', 2600);
+        showStatus('Photo prête à être publiée !', 'success', 2000);
       }
-    } catch (err) {
-      setUploadFailed(true);
-      const isTimeout = err instanceof Error && err.message === 'upload_timeout';
-      showStatus(
-        isTimeout
-          ? 'Délai dépassé : vérifiez votre connexion puis appuyez sur Réessayer.'
-          : 'Erreur réseau pendant l’envoi du fichier. Appuyez sur Réessayer.',
-        'error'
-      );
-    } finally {
-      setUploadingMedia(false);
-    }
+      return {
+        ok: true,
+        url: data.url,
+        thumbnailUrl: data.thumbnailUrl,
+        durationSec: data.durationSec,
+        width: data.width,
+        height: data.height,
+        mediaType: data.mediaType === 'video' ? 'video' : 'image',
+      };
+      } catch (err) {
+        setUploadFailed(true);
+        const isTimeout = err instanceof Error && err.message === 'upload_timeout';
+        const message = isTimeout
+          ? 'Délai dépassé : la vidéo sera enregistrée en Brouillons si vous publiez.'
+          : 'Erreur réseau pendant l’envoi du fichier.';
+        return { ok: false, error: message };
+      } finally {
+        setUploadingMedia(false);
+      }
+    })();
+    activeUploadPromiseRef.current = task;
+    await task;
   };
 
   const handleRetryUpload = () => {
@@ -848,52 +1067,23 @@ export function CreateView({
           streamRef.current.getTracks().forEach((t) => t.stop());
           streamRef.current = null;
         }
-        // Request native portrait 3:4 first so mobile camera sensors deliver their widest
-        // full field of view (head, shoulders, background) instead of cropping into the face.
-        const widePortrait: MediaTrackConstraints = {
+        // Open the camera directly without blocking on permissions.query (faster on Android/iOS).
+        const nativeFacing: MediaTrackConstraints = {
           facingMode: { ideal: nextFacing },
-          width: { ideal: 960 },
-          height: { ideal: 1280 },
-          frameRate: { ideal: 30, max: 60 },
         };
         const hdVertical: MediaTrackConstraints = {
           facingMode: { ideal: nextFacing },
-          width: { ideal: 720 },
-          height: { ideal: 1280 },
-          frameRate: { ideal: 30, max: 60 },
+          width: { ideal: 1080 },
+          height: { ideal: 1920 },
+          frameRate: { ideal: 30 },
         };
-        const simpleFacing: MediaTrackConstraints = {
-          facingMode: { ideal: nextFacing },
-        };
-
-        // Check permission API once so we remember previous grants cleanly
-        let micAllowed = true;
-        try {
-          if (navigator.permissions?.query) {
-            const camPerm = await navigator.permissions.query({
-              name: 'camera' as PermissionName,
-            });
-            if (camPerm.state === 'granted') {
-              try {
-                window.localStorage.setItem('nexora_camera_granted_v1', '1');
-              } catch {}
-            }
-            const micPerm = await navigator.permissions.query({
-              name: 'microphone' as PermissionName,
-            });
-            if (micPerm.state === 'denied') micAllowed = false;
-          }
-        } catch {
-          // Permissions API not supported on all browsers (e.g. Safari)
-        }
 
         const attempts: MediaStreamConstraints[] = [
-          ...(micAllowed ? [{ video: widePortrait, audio: true }] : []),
-          { video: widePortrait, audio: false },
-          ...(micAllowed ? [{ video: hdVertical, audio: true }] : []),
+          { video: nativeFacing, audio: true },
+          { video: nativeFacing, audio: false },
+          { video: { facingMode: nextFacing }, audio: false },
+          { video: hdVertical, audio: true },
           { video: hdVertical, audio: false },
-          ...(micAllowed ? [{ video: simpleFacing, audio: true }] : []),
-          { video: simpleFacing, audio: false },
           { video: true, audio: false },
         ];
 
@@ -917,10 +1107,9 @@ export function CreateView({
         } catch {}
 
         streamRef.current = stream;
-        // Start at widest available lens (0.5x ultra-wide or sensor minimum) so framing matches TikTok
+        // Read zoom capabilities without overriding the phone camera's natural default lens (1x).
         const videoTrack = stream.getVideoTracks?.()[0];
         let detectedRange: { min: number; max: number } | null = null;
-        let hwApplied = false;
         if (videoTrack) {
           try {
             const caps = (
@@ -935,14 +1124,6 @@ export function CreateView({
               caps.zoom.max > caps.zoom.min
             ) {
               detectedRange = { min: caps.zoom.min, max: caps.zoom.max };
-              const initialHwZoom = Math.min(
-                caps.zoom.max,
-                Math.max(caps.zoom.min, 0.5)
-              );
-              await videoTrack.applyConstraints({
-                advanced: [{ zoom: initialHwZoom } as MediaTrackConstraintSet],
-              });
-              hwApplied = true;
             }
           } catch {
             // Hardware zoom not supported on this device/browser
@@ -950,9 +1131,9 @@ export function CreateView({
         }
         hwZoomRangeRef.current = detectedRange;
         setHwZoomRange(detectedRange);
-        setHwZoomActive(hwApplied);
-        zoomLevelRef.current = 0.5;
-        setZoomLevel(0.5);
+        setHwZoomActive(false);
+        zoomLevelRef.current = 1;
+        setZoomLevel(1);
 
         setCameraError(false);
         setCameraActive(true);
@@ -1048,6 +1229,8 @@ export function CreateView({
           URL.revokeObjectURL(localPreviewVideo);
         }
         const previewUrl = URL.createObjectURL(blob);
+        setPreviewUseRemoteFallback(false);
+        setPreviewPlaying(true);
         setLocalPreviewVideo(previewUrl);
         stopCamera();
         void uploadBinaryMedia(blob, blobMime, true);
@@ -1195,7 +1378,11 @@ export function CreateView({
 
     if (!streamRef.current || !streamRef.current.active) {
       const ok = await startCameraStream(facingMode, true);
-      if (!ok) return;
+      if (!ok) {
+        // Fallback directly to the phone's own camera app when browser camera is unavailable
+        nativeCameraInputRef.current?.click();
+        return;
+      }
     }
 
     if (mode === 'PHOTO') {
@@ -1270,6 +1457,8 @@ export function CreateView({
     }
     if (detectedMime.startsWith('video/')) {
       const previewUrl = URL.createObjectURL(file);
+      setPreviewUseRemoteFallback(false);
+      setPreviewPlaying(true);
       setLocalPreviewVideo(previewUrl);
     }
     void uploadBinaryMedia(file, detectedMime);
@@ -1282,9 +1471,10 @@ export function CreateView({
     setSelectedEffectId(tpl.effectId);
     setGrading(tpl.grading);
     setCoverLabel(tpl.coverLabel);
-    setPlaybackSpeed(tpl.speed);
-    const sound = SOUND_LIBRARY[tpl.soundIndex] ?? SOUND_LIBRARY[0];
-    setSelectedSound(sound.title);
+    const closestSpeed = SPEEDS.reduce((best, cur) =>
+      Math.abs(cur - tpl.speed) < Math.abs(best - tpl.speed) ? cur : best
+    );
+    setPlaybackSpeed(closestSpeed);
     setDurationSec(tpl.durationSec);
     showStatus(`Modèle « ${tpl.label} » appliqué.`, 'info', 2000);
   };
@@ -1300,7 +1490,9 @@ export function CreateView({
   };
 
   const handlePublishClick = async () => {
-    if (uploadingMedia || publishing) return;
+    const canBackgroundQueue =
+      Boolean(onQueueBackgroundPublish) && mode !== 'STORY' && mode !== 'LIVE';
+    if (!canBackgroundQueue && (uploadingMedia || publishing)) return;
     if (!isAuthenticated && !getAuthToken()) {
       const check = await ensureActiveSession(true);
       if (!check.authenticated && !check.networkError) {
@@ -1349,6 +1541,143 @@ export function CreateView({
       } finally {
         setPublishing(false);
       }
+      return;
+    }
+
+    if (canBackgroundQueue && onQueueBackgroundPublish) {
+      const hasAnyMedia = Boolean(
+        uploadedVideoUrl ||
+          localPreviewVideo ||
+          uploadedImage ||
+          lastUploadRef.current ||
+          textOverlay.trim()
+      );
+      if (!hasAnyMedia) {
+        showStatus(
+          'Filmez une vidéo, prenez une photo ou importez un fichier depuis votre appareil.',
+          'error'
+        );
+        return;
+      }
+
+      const cleanLinkBg = externalLink.trim();
+      if (cleanLinkBg) {
+        try {
+          const parsed = new URL(/^https?:\/\//i.test(cleanLinkBg) ? cleanLinkBg : `https://${cleanLinkBg}`);
+          if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+            showStatus('Le lien externe doit commencer par https:// ou http://.', 'error');
+            return;
+          }
+        } catch {
+          showStatus('Lien externe invalide. Exemple : https://exemple.com', 'error');
+          return;
+        }
+      }
+
+      const finalDescriptionBg =
+        description.trim() ||
+        (mode === 'TEXTE' ? textOverlay.trim() : 'Publication NEXORA');
+      const extractedHashtagsBg = Array.from(
+        new Set(
+          (
+            `${title} ${finalDescriptionBg}`.match(/#[\p{L}\p{N}_]{2,40}/gu) || []
+          ).map((h) => h.trim())
+        )
+      );
+      const effectiveDurationBg =
+        videoDurationReal > 0 && trimEnd > trimStart
+          ? Math.max(1, Math.round(trimEnd - trimStart))
+          : durationSec;
+      const isTrimmedBg =
+        videoDurationReal > 0 &&
+        (trimStart > 0.2 || (trimEnd > 0 && trimEnd < videoDurationReal - 0.3));
+      const needsServerProcessingBg =
+        Boolean(selectedSoundTrack?.audioUrl) ||
+        Boolean(voiceoverUrl) ||
+        Boolean(duetSource?.video.videoUrl) ||
+        extraClips.length > 0 ||
+        isTrimmedBg ||
+        Math.abs(playbackSpeed - 1) > 0.02 ||
+        originalVolume < 0.98;
+
+      // Hand off immediately to App.tsx and return straight to Accueil (zero waiting!)
+      onQueueBackgroundPublish({
+        mode,
+        title: title.trim() || undefined,
+        description: finalDescriptionBg,
+        hashtags: extractedHashtagsBg.length > 0 ? extractedHashtagsBg : undefined,
+        musicTitle:
+          selectedSoundTrack?.title ||
+          (selectedSound !== 'Son original' ? selectedSound : 'Son original'),
+        soundId: selectedSoundTrack?.id,
+        soundUrl: selectedSoundTrack?.audioUrl,
+        originalVolume,
+        musicVolume: selectedSoundTrack ? musicVolume : undefined,
+        voiceoverVolume: voiceoverUrl ? voiceoverVolume : undefined,
+        imageUrl: mode === 'TEXTE' ? undefined : uploadedImage,
+        videoUrl: mode === 'TEXTE' ? undefined : uploadedVideoUrl,
+        thumbnailUrl: mode === 'TEXTE' ? undefined : thumbnailUrl,
+        videoWidth: mode === 'TEXTE' ? undefined : mediaMeta?.width || undefined,
+        videoHeight: mode === 'TEXTE' ? undefined : mediaMeta?.height || undefined,
+        textOverlay: textOverlay.trim() || undefined,
+        filterCss: activeFilterCss,
+        templateLabel: activeTemplate?.label,
+        stickers: selectedStickers.length > 0 ? selectedStickers : undefined,
+        playbackSpeed,
+        visibility,
+        allowComments,
+        allowDuet,
+        allowStitch,
+        coverLabel,
+        effectLabel: activeEffect.id !== 'none' ? activeEffect.label : undefined,
+        duetFromHandle: duetSource?.video.authorHandle,
+        locationLabel: locationLabel.trim() || undefined,
+        externalLink: cleanLinkBg || undefined,
+        isSponsored: disclosureOn,
+        replyToComment: initialReplyComment || undefined,
+        autoCaptions: autoCaptionsText.trim() || undefined,
+        poll:
+          pollQuestion.trim() && pollOpt1.trim() && pollOpt2.trim()
+            ? {
+                question: pollQuestion.trim(),
+                options: [pollOpt1.trim(), pollOpt2.trim()],
+                votes: [0, 0],
+              }
+            : undefined,
+        questionSticker: questionPrompt.trim() ? { prompt: questionPrompt.trim() } : undefined,
+        durationSec: effectiveDurationBg,
+        rawBlob: lastUploadRef.current?.blob,
+        rawContentType: lastUploadRef.current?.contentType,
+        initialProgress: uploadedVideoUrl || uploadedImage ? 92 : Math.max(8, uploadProgress),
+        activeUploadPromise:
+          !uploadedVideoUrl && !uploadedImage && activeUploadPromiseRef.current
+            ? activeUploadPromiseRef.current
+            : undefined,
+        attachProgressListener: (cb) => {
+          activeUploadProgressCbRef.current = cb;
+        },
+        studioProcessPayload:
+          needsServerProcessingBg && mode !== 'TEXTE'
+            ? {
+                isTrimmed: isTrimmedBg,
+                trimStart,
+                trimEnd: isTrimmedBg ? trimEnd : undefined,
+                extraClips: extraClips.map((c) => ({ url: c.url })),
+                speed: playbackSpeed,
+                originalVolume,
+                musicUrl: selectedSoundTrack?.audioUrl,
+                musicVolume: selectedSoundTrack?.audioUrl ? musicVolume : 0,
+                voiceoverUrl,
+                voiceoverVolume: voiceoverUrl ? voiceoverVolume : 0,
+                duetMode: duetSource?.video.videoUrl ? duetSource.mode : undefined,
+                duetVideoUrl: duetSource?.video.videoUrl || undefined,
+              }
+            : undefined,
+      });
+      onClearDuetSource?.();
+      onClearInitialSound?.();
+      onClearInitialHashtag?.();
+      setPublishSheetOpen(false);
       return;
     }
 
@@ -1429,17 +1758,13 @@ export function CreateView({
           (`${title} ${finalDescription}`.match(/#[\p{L}\p{N}_]{2,40}/gu) || []).slice(0, 12)
         )
       );
-      let finalImageUrl =
-        mode === 'TEXTE' || mode === 'CRÉER' ? undefined : uploadedImage;
-      let finalThumbnailUrl =
-        mode === 'TEXTE' || mode === 'CRÉER' ? undefined : thumbnailUrl;
-      let finalWidth =
-        mode === 'TEXTE' || mode === 'CRÉER' ? undefined : mediaMeta?.width || undefined;
-      let finalHeight =
-        mode === 'TEXTE' || mode === 'CRÉER' ? undefined : mediaMeta?.height || undefined;
+      let finalImageUrl = mode === 'TEXTE' ? undefined : uploadedImage;
+      let finalThumbnailUrl = mode === 'TEXTE' ? undefined : thumbnailUrl;
+      let finalWidth = mode === 'TEXTE' ? undefined : mediaMeta?.width || undefined;
+      let finalHeight = mode === 'TEXTE' ? undefined : mediaMeta?.height || undefined;
 
       // Bake any horizontal/non-9:16 or user-framed photo into a real vertical 720x1280 JPEG before publishing
-      if (finalImageUrl && !uploadedVideoUrl && mode !== 'TEXTE' && mode !== 'CRÉER') {
+      if (finalImageUrl && !uploadedVideoUrl && mode !== 'TEXTE') {
         const baked = await bakeVerticalPhotoIfNeeded(finalImageUrl);
         if (baked) {
           finalImageUrl = baked.url;
@@ -1449,21 +1774,97 @@ export function CreateView({
         }
       }
 
+      let finalVideoUrl = mode === 'TEXTE' ? undefined : uploadedVideoUrl;
+      let finalDurationOut = effectiveDurationSec;
+
+      // Real Server-Side FFmpeg Processing when user added music, voiceover, extra clips, trim, speed, or lowered original volume
+      const isTrimmed = videoDurationReal > 0 && (trimStart > 0.2 || (trimEnd > 0 && trimEnd < videoDurationReal - 0.3));
+      const needsServerProcessing =
+        Boolean(finalVideoUrl) &&
+        (Boolean(selectedSoundTrack?.audioUrl) ||
+          Boolean(voiceoverUrl) ||
+          Boolean(duetSource?.video.videoUrl) ||
+          extraClips.length > 0 ||
+          isTrimmed ||
+          Math.abs(playbackSpeed - 1) > 0.02 ||
+          originalVolume < 0.98);
+
+      if (finalVideoUrl && needsServerProcessing) {
+        setProcessingVideo(true);
+        showStatus(
+          duetSource
+            ? duetSource.mode === 'duo'
+              ? 'Assemblage du Duo en cours…'
+              : 'Assemblage du Collage en cours…'
+            : 'Montage et mixage audio en cours…',
+          'info',
+          120000
+        );
+        try {
+          const clipsPayload = [
+            {
+              url: finalVideoUrl,
+              trimStart: isTrimmed ? trimStart : 0,
+              trimEnd: isTrimmed ? trimEnd : undefined,
+            },
+            ...extraClips.map((c) => ({ url: c.url })),
+          ];
+          const procRes = await apiFetch('/api/studio/process', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              clips: clipsPayload,
+              speed: playbackSpeed,
+              originalVolume,
+              musicUrl: selectedSoundTrack?.audioUrl,
+              musicVolume: selectedSoundTrack?.audioUrl ? musicVolume : 0,
+              voiceoverUrl,
+              voiceoverVolume: voiceoverUrl ? voiceoverVolume : 0,
+              duetMode: duetSource?.video.videoUrl ? duetSource.mode : undefined,
+              duetVideoUrl: duetSource?.video.videoUrl || undefined,
+            }),
+          });
+          const procData = (await procRes.json().catch(() => ({}))) as {
+            ok?: boolean;
+            url?: string;
+            thumbnailUrl?: string;
+            durationSec?: number;
+            width?: number;
+            height?: number;
+            error?: string;
+          };
+          if (!procRes.ok || !procData.url) {
+            setProcessingVideo(false);
+            showStatus(procData.error || 'Échec du montage vidéo serveur.', 'error');
+            return;
+          }
+          finalVideoUrl = procData.url;
+          if (procData.thumbnailUrl) finalThumbnailUrl = procData.thumbnailUrl;
+          if (procData.durationSec && procData.durationSec > 0) finalDurationOut = procData.durationSec;
+          if (procData.width && procData.width > 0) finalWidth = procData.width;
+          if (procData.height && procData.height > 0) finalHeight = procData.height;
+        } finally {
+          setProcessingVideo(false);
+        }
+      }
+
       const result = await onPublish({
         mode,
         title: title.trim() || undefined,
         description: finalDescription,
         hashtags: extractedHashtags.length > 0 ? extractedHashtags : undefined,
-        musicTitle:
-          audioMix === 'original'
-            ? 'Son original · NEXORA'
-            : selectedSound,
+        musicTitle: selectedSoundTrack?.title || (selectedSound !== 'Son original' ? selectedSound : 'Son original'),
+        soundId: selectedSoundTrack?.id,
+        soundUrl: selectedSoundTrack?.audioUrl,
+        originalVolume,
+        musicVolume: selectedSoundTrack ? musicVolume : undefined,
+        voiceoverVolume: voiceoverUrl ? voiceoverVolume : undefined,
         imageUrl: finalImageUrl,
-        videoUrl: mode === 'TEXTE' || mode === 'CRÉER' ? undefined : uploadedVideoUrl,
+        videoUrl: finalVideoUrl,
         thumbnailUrl: finalThumbnailUrl,
         videoWidth: finalWidth,
         videoHeight: finalHeight,
-        svgMarkup: mode === 'CRÉER' ? svgMarkup : undefined,
+        svgMarkup: undefined,
         textOverlay: textOverlay.trim() || undefined,
         filterCss: activeFilterCss,
         templateLabel: activeTemplate?.label,
@@ -1479,12 +1880,26 @@ export function CreateView({
         locationLabel: locationLabel.trim() || undefined,
         externalLink: cleanLink || undefined,
         isSponsored: disclosureOn,
-        durationSec: effectiveDurationSec,
+        replyToComment: initialReplyComment || undefined,
+        autoCaptions: autoCaptionsText.trim() || undefined,
+        poll:
+          pollQuestion.trim() && pollOpt1.trim() && pollOpt2.trim()
+            ? {
+                question: pollQuestion.trim(),
+                options: [pollOpt1.trim(), pollOpt2.trim()],
+                votes: [0, 0],
+              }
+            : undefined,
+        questionSticker: questionPrompt.trim() ? { prompt: questionPrompt.trim() } : undefined,
+        durationSec: finalDurationOut,
       });
       if (!result.ok) {
         showStatus(result.error || 'Publication impossible. Vérifiez votre connexion.', 'error');
       } else {
         onClearDuetSource?.();
+        onClearInitialSound?.();
+        onClearInitialHashtag?.();
+        onClearInitialReplyComment?.();
         setPublishSheetOpen(false);
       }
     } finally {
@@ -1618,6 +2033,14 @@ export function CreateView({
   };
 
   const handleLaunchRealLive = (config?: LiveLaunchConfig) => {
+    if (!currentUserIsOwner && currentUserFollowers < minLiveFollowers) {
+      showStatus(
+        `Il faut au moins ${minLiveFollowers.toLocaleString('fr-FR')} abonnés pour faire un LIVE (${currentUserFollowers.toLocaleString('fr-FR')} / ${minLiveFollowers.toLocaleString('fr-FR')}).`,
+        'error',
+        4000
+      );
+      return;
+    }
     const startNow = () => {
       stopCamera();
       if (config) {
@@ -1653,9 +2076,9 @@ export function CreateView({
       mode,
       description: description.trim() || 'Brouillon NEXORA',
       musicTitle: selectedSound,
-      imageUrl: mode === 'TEXTE' || mode === 'CRÉER' ? undefined : uploadedImage,
-      videoUrl: mode === 'TEXTE' || mode === 'CRÉER' ? undefined : uploadedVideoUrl,
-      svgMarkup: mode === 'CRÉER' ? svgMarkup : undefined,
+      imageUrl: mode === 'TEXTE' ? undefined : uploadedImage,
+      videoUrl: mode === 'TEXTE' ? undefined : uploadedVideoUrl,
+      svgMarkup: undefined,
       textOverlay: mode === 'TEXTE' || mode === 'MONTAGE' ? textOverlay : undefined,
       filterCss: activeFilterCss,
       stickers: selectedStickers.length > 0 ? selectedStickers : undefined,
@@ -1679,7 +2102,10 @@ export function CreateView({
     );
   };
 
-  const activeVideoPreview = uploadedVideoUrl || localPreviewVideo;
+  // Prefer instant local blob URL during editing to avoid black flashes when upload finishes.
+  const activeVideoPreview = previewUseRemoteFallback
+    ? uploadedVideoUrl || localPreviewVideo
+    : localPreviewVideo || uploadedVideoUrl;
   const beautyCss = beautyEnabled
     ? `brightness(${(1 + 0.14 * (retouchIntensity / 100)).toFixed(2)}) contrast(${(1 + 0.05 * (retouchIntensity / 100)).toFixed(2)}) saturate(${(1 + 0.14 * (retouchIntensity / 100)).toFixed(2)})`
     : '';
@@ -1705,16 +2131,12 @@ export function CreateView({
       : undefined;
 
   const isPreviewStage = Boolean(
-    (activeVideoPreview || uploadedImage) && mode !== 'CRÉER' && mode !== 'LIVE'
+    (activeVideoPreview || uploadedImage) && mode !== 'LIVE'
   );
-  const activeMainTab: 'LIVE' | 'CAMÉRA' | 'CRÉER' =
-    mode === 'LIVE' ? 'LIVE' : mode === 'CRÉER' ? 'CRÉER' : 'CAMÉRA';
+  const activeMainTab: 'LIVE' | 'CAMÉRA' = mode === 'LIVE' ? 'LIVE' : 'CAMÉRA';
 
-  const switchMainTab = (tab: 'LIVE' | 'CAMÉRA' | 'CRÉER') => {
-    if (tab === 'CRÉER') {
-      stopCamera();
-      setMode('CRÉER');
-    } else if (tab === 'LIVE') {
+  const switchMainTab = (tab: 'LIVE' | 'CAMÉRA') => {
+    if (tab === 'LIVE') {
       setMode('LIVE');
     } else {
       setMode('CAMÉRA');
@@ -1904,12 +2326,15 @@ export function CreateView({
               {activeVideoPreview ? (
                 <>
                   <video
+                    key={activeVideoPreview}
                     ref={uploadedPreviewVideoRef}
                     src={activeVideoPreview}
+                    poster={thumbnailUrl || coverFrameUrl || undefined}
                     autoPlay
                     loop
                     muted={previewMuted}
                     playsInline
+                    preload="auto"
                     onLoadedMetadata={(e) => {
                       const v = e.currentTarget;
                       const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
@@ -1929,6 +2354,21 @@ export function CreateView({
                         setFitMode(getMediaFitMode(v.videoWidth, v.videoHeight));
                       }
                     }}
+                    onLoadedData={(e) => {
+                      const v = e.currentTarget;
+                      if (v.paused && previewPlaying) {
+                        v.play().catch(() => {
+                          v.muted = true;
+                          setPreviewMuted(true);
+                          v.play().catch(() => {});
+                        });
+                      }
+                    }}
+                    onError={() => {
+                      if (!previewUseRemoteFallback && uploadedVideoUrl && uploadedVideoUrl !== activeVideoPreview) {
+                        setPreviewUseRemoteFallback(true);
+                      }
+                    }}
                     onTimeUpdate={(e) => {
                       const v = e.currentTarget;
                       const t = v.currentTime;
@@ -1942,7 +2382,7 @@ export function CreateView({
                     onPlay={() => setPreviewPlaying(true)}
                     onPause={() => setPreviewPlaying(false)}
                     style={{ filter: activeFilterCss }}
-                    className="relative z-0 w-full h-full object-cover object-center"
+                    className="relative z-0 w-full h-full object-cover object-center bg-neutral-950"
                   />
                   {!previewPlaying && (
                     <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none bg-black/20">
@@ -2045,32 +2485,65 @@ export function CreateView({
               </div>
             )}
 
-            {/* Real Upload Progress Overlay */}
-            {uploadingMedia && (
-              <div className="absolute top-16 inset-x-4 max-w-sm mx-auto z-40 rounded-xl bg-black/85 backdrop-blur-md border border-white/15 px-3.5 py-2.5 space-y-1.5">
-                <div className="flex items-center justify-between text-[11px] font-semibold text-white">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#25F4EE]" />
-                    <span>Envoi de votre vidéo...</span>
+            {/* Comment Video Reply Sticker Preview */}
+            {initialReplyComment && (
+              <div className="absolute top-24 left-3.5 z-20 max-w-[230px] bg-white text-black rounded-2xl px-3 py-2 shadow-xl border border-black/10">
+                <div className="flex items-center justify-between gap-2 mb-0.5">
+                  <span className="text-[10px] font-bold text-neutral-500">
+                    Répondre à {initialReplyComment.authorHandle}
                   </span>
-                  <span className="tabular-nums text-[#25F4EE]">{uploadProgress} %</span>
+                  {onClearInitialReplyComment && (
+                    <button
+                      type="button"
+                      onClick={onClearInitialReplyComment}
+                      className="text-neutral-500 hover:text-black cursor-pointer"
+                      aria-label="Retirer le commentaire"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
                 </div>
-                <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-[#25F4EE] transition-all duration-150"
-                    style={{ width: `${Math.max(5, uploadProgress)}%` }}
-                  />
+                <p className="text-[12px] font-semibold leading-snug line-clamp-3">
+                  {initialReplyComment.text}
+                </p>
+              </div>
+            )}
+
+            {/* Interactive Poll Sticker Preview */}
+            {pollQuestion.trim() && pollOpt1.trim() && pollOpt2.trim() && (
+              <div className="absolute top-40 left-3.5 z-20 w-[205px] rounded-2xl bg-black/75 backdrop-blur-md border border-white/20 p-2.5 text-white shadow-xl">
+                <p className="text-[11px] font-bold mb-1.5 leading-snug">{pollQuestion}</p>
+                <div className="space-y-1">
+                  <div className="px-2.5 py-1 rounded-lg bg-white/15 text-[11px] font-semibold">{pollOpt1}</div>
+                  <div className="px-2.5 py-1 rounded-lg bg-white/15 text-[11px] font-semibold">{pollOpt2}</div>
                 </div>
               </div>
             )}
 
-            {/* Top bar: < back left + real Sound selector center + Mute toggle right */}
-            <header className="absolute top-0 left-0 right-0 z-30 pt-[max(0.75rem,env(safe-area-inset-top))] px-3.5 flex items-center justify-between bg-gradient-to-b from-black/65 to-transparent pb-4">
+            {/* Interactive Question Sticker Preview */}
+            {questionPrompt.trim() && (
+              <div className="absolute bottom-36 left-3.5 z-20 max-w-[220px] rounded-2xl bg-gradient-to-br from-[#FE2C55] to-[#b91c47] p-2.5 text-white shadow-xl">
+                <p className="text-[10px] font-bold uppercase tracking-wider opacity-90">Question</p>
+                <p className="text-[12px] font-bold leading-snug">{questionPrompt}</p>
+              </div>
+            )}
+
+            {/* Auto-Captions Preview */}
+            {autoCaptionsText.trim() && (
+              <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-20 max-w-[82%] px-3 py-1 rounded-lg bg-black/75 text-white text-[13px] font-bold text-center shadow-lg">
+                {autoCaptionsText}
+              </div>
+            )}
+
+            {/* Upload runs silently in the background — no black box hiding the video */}
+
+            {/* Top bar: < back left + Son original center + nothing else */}
+            <header className="absolute top-0 left-0 right-0 z-30 pt-[max(0.75rem,env(safe-area-inset-top))] px-3.5 flex items-center justify-between bg-transparent pb-2">
               <button
                 type="button"
                 onClick={handleClearPreview}
                 aria-label="Revenir à la caméra"
-                className="w-10 h-10 flex items-center justify-center text-white cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.8)]"
+                className="w-10 h-10 flex items-center justify-center text-white cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)]"
               >
                 <ChevronLeft className="w-7 h-7" strokeWidth={2.2} />
               </button>
@@ -2078,44 +2551,19 @@ export function CreateView({
               <button
                 type="button"
                 onClick={() => setSoundPickerOpen(true)}
-                className="h-9 px-3.5 rounded-full bg-black/65 backdrop-blur-sm border border-white/15 text-white text-[12.5px] font-semibold inline-flex items-center gap-2 max-w-[230px] cursor-pointer"
+                className="h-9 px-3.5 rounded-full bg-black/55 backdrop-blur-sm border border-white/15 text-white text-[13px] font-semibold inline-flex items-center gap-2 max-w-[230px] cursor-pointer"
               >
-                <Music className="w-3.5 h-3.5 text-[#25F4EE] shrink-0" />
+                <Music className="w-3.5 h-3.5 text-white shrink-0" />
                 <span className="truncate">
                   {audioMix === 'original' ? 'Son original' : selectedSound || 'Ajouter un son'}
                 </span>
               </button>
 
-              {activeVideoPreview ? (
-                <button
-                  type="button"
-                  onClick={() => setPreviewMuted((m) => !m)}
-                  aria-label={previewMuted ? 'Activer le son' : 'Couper le son'}
-                  className="w-10 h-10 flex items-center justify-center text-white cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.8)]"
-                >
-                  {previewMuted ? (
-                    <VolumeX className="w-5 h-5 text-white/80" />
-                  ) : (
-                    <Volume2 className="w-5 h-5 text-[#25F4EE]" />
-                  )}
-                </button>
-              ) : (
-                <div className="w-10 h-10" aria-hidden="true" />
-              )}
+              <div className="w-10 h-10" aria-hidden="true" />
             </header>
 
-            {/* Right Vertical Pro Studio Rail — overlaid directly over the 9:16 video */}
+            {/* Right Vertical Studio Rail — Couper, Texte, Stickers, Effets first */}
             <div className="absolute right-3 top-18 bottom-20 z-20 flex flex-col items-center gap-3 overflow-y-auto no-scrollbar py-1">
-              <button
-                type="button"
-                onClick={() => setPublishSheetOpen(true)}
-                aria-label="Paramètres de publication"
-                className="shrink-0 flex flex-col items-center gap-0.5 text-white cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] active:scale-95 transition-transform"
-              >
-                <Settings className="w-[21px] h-[21px]" strokeWidth={2} />
-                <span className="text-[10px] font-medium text-white/90">Param.</span>
-              </button>
-
               {activeVideoPreview && (
                 <button
                   type="button"
@@ -2164,61 +2612,21 @@ export function CreateView({
               <button
                 type="button"
                 onClick={() => {
-                  setTemplatesTrayOpen((v) => !v);
-                  setTrimTrayOpen(false);
-                  setGradingTrayOpen(false);
-                  setFiltersTrayOpen(false);
-                  setEffectsTrayOpen(false);
-                  setStickersTrayOpen(false);
-                  setTextEditorOpen(false);
-                }}
-                aria-label="Modèles de vidéos"
-                className={`shrink-0 flex flex-col items-center gap-0.5 cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] active:scale-95 transition-transform ${
-                  templatesTrayOpen || selectedTemplateId ? 'text-[#25F4EE]' : 'text-white'
-                }`}
-              >
-                <LayoutTemplate className="w-[21px] h-[21px]" strokeWidth={2} />
-                <span className="text-[10px] font-medium opacity-90">Modèles</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setGradingTrayOpen((v) => !v);
-                  setTemplatesTrayOpen(false);
-                  setTrimTrayOpen(false);
-                  setFiltersTrayOpen(false);
-                  setEffectsTrayOpen(false);
-                  setStickersTrayOpen(false);
-                  setTextEditorOpen(false);
-                }}
-                aria-label="Étalonnage couleur"
-                className={`shrink-0 flex flex-col items-center gap-0.5 cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] active:scale-95 transition-transform ${
-                  gradingTrayOpen || gradingCss ? 'text-[#25F4EE]' : 'text-white'
-                }`}
-              >
-                <SunMedium className="w-[21px] h-[21px]" strokeWidth={2} />
-                <span className="text-[10px] font-medium opacity-90">Lumière</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => {
-                  setFiltersTrayOpen((v) => !v);
+                  setStickersTrayOpen((v) => !v);
                   setTrimTrayOpen(false);
                   setTemplatesTrayOpen(false);
                   setGradingTrayOpen(false);
+                  setFiltersTrayOpen(false);
                   setEffectsTrayOpen(false);
-                  setStickersTrayOpen(false);
                   setTextEditorOpen(false);
                 }}
-                aria-label="Filtres"
+                aria-label="Stickers"
                 className={`shrink-0 flex flex-col items-center gap-0.5 cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] active:scale-95 transition-transform ${
-                  selectedFilterId !== 'none' ? 'text-[#FE2C55]' : 'text-white'
+                  selectedStickers.length > 0 ? 'text-amber-400' : 'text-white'
                 }`}
               >
-                <SlidersHorizontal className="w-[21px] h-[21px]" strokeWidth={2} />
-                <span className="text-[10px] font-medium opacity-90">Filtres</span>
+                <Smile className="w-[21px] h-[21px]" strokeWidth={2} />
+                <span className="text-[10px] font-medium opacity-90">Stickers</span>
               </button>
 
               <button
@@ -2244,21 +2652,71 @@ export function CreateView({
               <button
                 type="button"
                 onClick={() => {
-                  setStickersTrayOpen((v) => !v);
+                  setFiltersTrayOpen((v) => !v);
                   setTrimTrayOpen(false);
                   setTemplatesTrayOpen(false);
                   setGradingTrayOpen(false);
-                  setFiltersTrayOpen(false);
                   setEffectsTrayOpen(false);
+                  setStickersTrayOpen(false);
                   setTextEditorOpen(false);
                 }}
-                aria-label="Stickers"
+                aria-label="Filtres"
                 className={`shrink-0 flex flex-col items-center gap-0.5 cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] active:scale-95 transition-transform ${
-                  selectedStickers.length > 0 ? 'text-amber-400' : 'text-white'
+                  selectedFilterId !== 'none' ? 'text-[#FE2C55]' : 'text-white'
                 }`}
               >
-                <Smile className="w-[21px] h-[21px]" strokeWidth={2} />
-                <span className="text-[10px] font-medium opacity-90">Stickers</span>
+                <SlidersHorizontal className="w-[21px] h-[21px]" strokeWidth={2} />
+                <span className="text-[10px] font-medium opacity-90">Filtres</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setGradingTrayOpen((v) => !v);
+                  setTemplatesTrayOpen(false);
+                  setTrimTrayOpen(false);
+                  setFiltersTrayOpen(false);
+                  setEffectsTrayOpen(false);
+                  setStickersTrayOpen(false);
+                  setTextEditorOpen(false);
+                }}
+                aria-label="Étalonnage couleur"
+                className={`shrink-0 flex flex-col items-center gap-0.5 cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] active:scale-95 transition-transform ${
+                  gradingTrayOpen || gradingCss ? 'text-[#25F4EE]' : 'text-white'
+                }`}
+              >
+                <SunMedium className="w-[21px] h-[21px]" strokeWidth={2} />
+                <span className="text-[10px] font-medium opacity-90">Lumière</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setTemplatesTrayOpen((v) => !v);
+                  setTrimTrayOpen(false);
+                  setGradingTrayOpen(false);
+                  setFiltersTrayOpen(false);
+                  setEffectsTrayOpen(false);
+                  setStickersTrayOpen(false);
+                  setTextEditorOpen(false);
+                }}
+                aria-label="Modèles de vidéos"
+                className={`shrink-0 flex flex-col items-center gap-0.5 cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] active:scale-95 transition-transform ${
+                  templatesTrayOpen || selectedTemplateId ? 'text-[#25F4EE]' : 'text-white'
+                }`}
+              >
+                <LayoutTemplate className="w-[21px] h-[21px]" strokeWidth={2} />
+                <span className="text-[10px] font-medium opacity-90">Modèles</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPublishSheetOpen(true)}
+                aria-label="Paramètres de publication"
+                className="shrink-0 flex flex-col items-center gap-0.5 text-white cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] active:scale-95 transition-transform"
+              >
+                <Settings className="w-[21px] h-[21px]" strokeWidth={2} />
+                <span className="text-[10px] font-medium text-white/90">Param.</span>
               </button>
 
               <button
@@ -2285,41 +2743,148 @@ export function CreateView({
                   const idx = SPEEDS.indexOf(playbackSpeed);
                   const nextSpeed = SPEEDS[(idx + 1) % SPEEDS.length];
                   setPlaybackSpeed(nextSpeed);
-                  showStatus(`Vitesse : ${nextSpeed}x`, 'info', 1300);
+                  showStatus(`Vitesse : ${formatSpeedFr(nextSpeed)}`, 'info', 1300);
                 }}
                 aria-label="Vitesse de lecture"
                 className="shrink-0 flex flex-col items-center gap-0.5 text-white cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] active:scale-95 transition-transform"
               >
                 <Gauge className="w-[21px] h-[21px]" strokeWidth={2} />
                 <span className="text-[10px] font-semibold tabular-nums text-white/90">
-                  {playbackSpeed}x
+                  {formatSpeedFr(playbackSpeed)}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setMixerSheetOpen(true)}
+                aria-label="Volume et voix off"
+                className={`shrink-0 flex flex-col items-center gap-0.5 cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] active:scale-95 transition-transform ${
+                  voiceoverUrl || originalVolume < 0.99 || selectedSoundTrack
+                    ? 'text-[#25F4EE]'
+                    : 'text-white'
+                }`}
+              >
+                <Mic className="w-[21px] h-[21px]" strokeWidth={2} />
+                <span className="text-[10px] font-medium">
+                  {voiceoverUrl ? 'Voix ✓' : 'Voix/Mix'}
                 </span>
               </button>
 
               <button
                 type="button"
                 onClick={() => {
-                  setAudioMix((prev) =>
-                    prev === 'mix' ? 'original' : prev === 'original' ? 'music' : 'mix'
-                  );
-                  showStatus(
-                    audioMix === 'mix'
-                      ? 'Audio : Original'
-                      : audioMix === 'original'
-                        ? 'Audio : Musique'
-                        : 'Audio : Mix équilibré',
-                    'info',
-                    1400
-                  );
+                  setInteractiveTray((v) => (v === 'captions' ? 'none' : 'captions'));
+                  setStickersTrayOpen(false);
+                  setFiltersTrayOpen(false);
+                  setEffectsTrayOpen(false);
+                  setGradingTrayOpen(false);
+                  setTrimTrayOpen(false);
                 }}
-                aria-label="Mix Audio"
-                className="shrink-0 flex flex-col items-center gap-0.5 text-white cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] active:scale-95 transition-transform"
+                aria-label="Sous-titres automatiques"
+                className={`shrink-0 flex flex-col items-center gap-0.5 cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] active:scale-95 transition-transform ${
+                  interactiveTray === 'captions' || autoCaptionsText.trim() ? 'text-[#25F4EE]' : 'text-white'
+                }`}
               >
-                <Mic className="w-[21px] h-[21px]" strokeWidth={2} />
-                <span className="text-[10px] font-medium text-white/90">
-                  {audioMix === 'mix' ? 'Mix' : audioMix === 'original' ? 'Voix' : 'Son'}
-                </span>
+                <Subtitles className="w-[21px] h-[21px]" strokeWidth={2} />
+                <span className="text-[10px] font-medium">Sous-titres</span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setInteractiveTray((v) => (v === 'poll' ? 'none' : 'poll'));
+                  setStickersTrayOpen(false);
+                  setFiltersTrayOpen(false);
+                  setEffectsTrayOpen(false);
+                  setGradingTrayOpen(false);
+                  setTrimTrayOpen(false);
+                }}
+                aria-label="Ajouter un sondage"
+                className={`shrink-0 flex flex-col items-center gap-0.5 cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] active:scale-95 transition-transform ${
+                  interactiveTray === 'poll' || (pollQuestion.trim() && pollOpt1.trim() && pollOpt2.trim())
+                    ? 'text-[#FE2C55]'
+                    : 'text-white'
+                }`}
+              >
+                <BarChart2 className="w-[21px] h-[21px]" strokeWidth={2} />
+                <span className="text-[10px] font-medium">Sondage</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setInteractiveTray((v) => (v === 'question' ? 'none' : 'question'));
+                  setStickersTrayOpen(false);
+                  setFiltersTrayOpen(false);
+                  setEffectsTrayOpen(false);
+                  setGradingTrayOpen(false);
+                  setTrimTrayOpen(false);
+                }}
+                aria-label="Ajouter une question"
+                className={`shrink-0 flex flex-col items-center gap-0.5 cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] active:scale-95 transition-transform ${
+                  interactiveTray === 'question' || questionPrompt.trim() ? 'text-amber-400' : 'text-white'
+                }`}
+              >
+                <HelpCircle className="w-[21px] h-[21px]" strokeWidth={2} />
+                <span className="text-[10px] font-medium">Questions</span>
+              </button>
+
+              {activeVideoPreview && (
+                <label
+                  aria-label="Ajouter un clip"
+                  className={`shrink-0 flex flex-col items-center gap-0.5 cursor-pointer drop-shadow-[0_1px_4px_rgba(0,0,0,0.85)] active:scale-95 transition-transform ${
+                    extraClips.length > 0 ? 'text-[#FE2C55]' : 'text-white'
+                  }`}
+                >
+                  {addingClip ? (
+                    <Loader2 className="w-[21px] h-[21px] animate-spin" />
+                  ) : (
+                    <Plus className="w-[21px] h-[21px]" strokeWidth={2.3} />
+                  )}
+                  <span className="text-[10px] font-medium">
+                    {extraClips.length > 0 ? `+${extraClips.length} clip${extraClips.length > 1 ? 's' : ''}` : 'Clip'}
+                  </span>
+                  <input
+                    type="file"
+                    accept="video/*"
+                    disabled={addingClip}
+                    className="hidden"
+                    onChange={async (e) => {
+                      const file = e.target.files?.[0];
+                      e.target.value = '';
+                      if (!file) return;
+                      if (!isAuthenticated && !getAuthToken()) {
+                        onRequireAuth();
+                        return;
+                      }
+                      setAddingClip(true);
+                      try {
+                        const res = await uploadMediaWithProgress(
+                          file,
+                          inferMediaMimeType(file) || 'video/mp4',
+                          undefined,
+                          { bucket: 'videos' }
+                        );
+                        if (res.ok && res.data?.url) {
+                          setExtraClips((prev) => [
+                            ...prev,
+                            {
+                              id: `clip-${Date.now()}`,
+                              url: res.data!.url!,
+                              label: file.name.slice(0, 20),
+                            },
+                          ]);
+                          showStatus('Clip ajouté à la séquence.', 'success', 2000);
+                        } else {
+                          showStatus(res.data?.error || "Impossible d'ajouter ce clip.", 'error');
+                        }
+                      } finally {
+                        setAddingClip(false);
+                      }
+                    }}
+                  />
+                </label>
+              )}
             </div>
 
             {/* Trim / Timeline Studio Tray */}
@@ -2514,6 +3079,150 @@ export function CreateView({
               </div>
             )}
 
+            {/* Interactive Tray: Sous-titres auto, Sondage, Questions */}
+            {interactiveTray !== 'none' && (
+              <div className="absolute bottom-18 left-3 right-3 z-30 p-3 rounded-2xl bg-black/92 backdrop-blur-md border border-white/15 max-w-md mx-auto space-y-2.5 text-white">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12px] font-bold">
+                    {interactiveTray === 'captions'
+                      ? 'Sous-titres automatiques'
+                      : interactiveTray === 'poll'
+                        ? 'Sondage interactif'
+                        : 'Autocollant Questions'}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setInteractiveTray('none')}
+                    className="w-7 h-7 rounded-full bg-white/10 flex items-center justify-center cursor-pointer"
+                    aria-label="Fermer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
+                {interactiveTray === 'captions' && (
+                  <div className="space-y-2">
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const SR =
+                            (window as unknown as {
+                              SpeechRecognition?: new () => {
+                                lang: string;
+                                interimResults: boolean;
+                                onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+                                onerror: () => void;
+                                onend: () => void;
+                                start: () => void;
+                              };
+                              webkitSpeechRecognition?: new () => {
+                                lang: string;
+                                interimResults: boolean;
+                                onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+                                onerror: () => void;
+                                onend: () => void;
+                                start: () => void;
+                              };
+                            }).SpeechRecognition ||
+                            (window as unknown as {
+                              webkitSpeechRecognition?: new () => {
+                                lang: string;
+                                interimResults: boolean;
+                                onresult: (ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void;
+                                onerror: () => void;
+                                onend: () => void;
+                                start: () => void;
+                              };
+                            }).webkitSpeechRecognition;
+                          if (!SR) {
+                            showStatus('Saisissez vos sous-titres ci-dessous (dictée non supportée par ce navigateur).', 'info', 2500);
+                            return;
+                          }
+                          try {
+                            const rec = new SR();
+                            rec.lang = 'fr-FR';
+                            rec.interimResults = false;
+                            setCaptionsListening(true);
+                            rec.onresult = (ev) => {
+                              const spoken = ev.results?.[0]?.[0]?.transcript || '';
+                              if (spoken) {
+                                setAutoCaptionsText((prev) => (prev ? `${prev} ${spoken}` : spoken).slice(0, 400));
+                              }
+                            };
+                            rec.onerror = () => setCaptionsListening(false);
+                            rec.onend = () => setCaptionsListening(false);
+                            rec.start();
+                          } catch {
+                            setCaptionsListening(false);
+                          }
+                        }}
+                        className={`px-3 py-1.5 rounded-lg text-[12px] font-bold cursor-pointer ${
+                          captionsListening ? 'bg-[#FE2C55] text-white' : 'bg-white/15 text-white'
+                        }`}
+                      >
+                        {captionsListening ? 'Écoute en cours...' : 'Dicter en français'}
+                      </button>
+                      {autoCaptionsText && (
+                        <button
+                          type="button"
+                          onClick={() => setAutoCaptionsText('')}
+                          className="px-2.5 py-1.5 rounded-lg bg-white/10 text-[11px] text-neutral-300 cursor-pointer"
+                        >
+                          Effacer
+                        </button>
+                      )}
+                    </div>
+                    <input
+                      type="text"
+                      value={autoCaptionsText}
+                      onChange={(e) => setAutoCaptionsText(e.target.value)}
+                      placeholder="Ex. Bienvenue sur ma nouvelle vidéo !"
+                      className="w-full rounded-lg bg-white/10 border border-white/15 px-3 py-2 text-[12px] text-white outline-none focus:border-[#25F4EE]"
+                    />
+                  </div>
+                )}
+
+                {interactiveTray === 'poll' && (
+                  <div className="space-y-2">
+                    <input
+                      type="text"
+                      value={pollQuestion}
+                      onChange={(e) => setPollQuestion(e.target.value)}
+                      placeholder="Question du sondage..."
+                      className="w-full rounded-lg bg-white/10 border border-white/15 px-3 py-2 text-[12px] text-white outline-none focus:border-[#FE2C55]"
+                    />
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={pollOpt1}
+                        onChange={(e) => setPollOpt1(e.target.value)}
+                        placeholder="Option 1"
+                        className="rounded-lg bg-white/10 border border-white/15 px-2.5 py-1.5 text-[12px] text-white outline-none focus:border-[#FE2C55]"
+                      />
+                      <input
+                        type="text"
+                        value={pollOpt2}
+                        onChange={(e) => setPollOpt2(e.target.value)}
+                        placeholder="Option 2"
+                        className="rounded-lg bg-white/10 border border-white/15 px-2.5 py-1.5 text-[12px] text-white outline-none focus:border-[#FE2C55]"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {interactiveTray === 'question' && (
+                  <input
+                    type="text"
+                    value={questionPrompt}
+                    onChange={(e) => setQuestionPrompt(e.target.value)}
+                    placeholder="Posez une question à vos abonnés..."
+                    className="w-full rounded-lg bg-white/10 border border-white/15 px-3 py-2 text-[12px] text-white outline-none focus:border-amber-400"
+                  />
+                )}
+              </div>
+            )}
+
             {/* Compact Media Strip & Metadata */}
             <div className="absolute bottom-3 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2">
               {resolutionLabel && (
@@ -2595,30 +3304,7 @@ export function CreateView({
         <>
           {/* Full-screen Edge-to-Edge Live Camera Frame (zero margins, zero black corner cutouts) */}
           <div className="relative flex-1 min-h-0 w-full h-full overflow-hidden bg-black">
-            {mode === 'CRÉER' ? (
-              <div className="w-full h-full overflow-y-auto px-3 sm:px-6 pt-16 pb-4 bg-black">
-                <div className="max-w-3xl mx-auto rounded-2xl bg-neutral-950 border border-neutral-800 p-4 space-y-3">
-                  <div className="flex items-center justify-between gap-3">
-                    <div>
-                      <h2 className="font-display font-bold text-sm sm:text-base">
-                        Studio de calques SVG
-                      </h2>
-                      <p className="text-xs text-neutral-400">
-                        Modifiez les calques ou générez un visuel puis appuyez sur Suivant.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setPublishSheetOpen(true)}
-                      className="h-9 px-4 rounded-full bg-[#FE2C55] text-white text-xs font-bold shrink-0 cursor-pointer"
-                    >
-                      Suivant
-                    </button>
-                  </div>
-                  <SvgLayerEditor value={svgMarkup} onChange={setSvgMarkup} />
-                </div>
-              </div>
-            ) : mode === 'TEXTE' ? (
+            {mode === 'TEXTE' ? (
               <div className="w-full h-full bg-gradient-to-br from-neutral-900 via-black to-[#FE2C55]/35 px-6 flex flex-col items-center justify-center text-center gap-4">
                 <p className="font-display font-extrabold text-3xl text-white max-w-sm break-words">
                   {textOverlay || 'Écrivez votre texte'}
@@ -2636,15 +3322,29 @@ export function CreateView({
               /* Real full-bleed live camera — auto-adapts to prevent forehead zoom while keeping zero black bands */
               <div
                 ref={cameraStageRef}
-                className="relative w-full h-full overflow-hidden bg-black touch-pan-y"
+                onClick={() => {
+                  if (!cameraActive && mode !== 'LIVE') {
+                    void startCameraStream(facingMode, true);
+                  }
+                }}
+                className="relative w-full h-full overflow-hidden bg-gradient-to-b from-neutral-900 via-neutral-950 to-black touch-pan-y"
               >
                 <video
                   ref={(el) => {
                     videoPreviewRef.current = el;
-                    if (el && streamRef.current && el.srcObject !== streamRef.current) {
-                      el.srcObject = streamRef.current;
-                      void el.play().catch(() => {});
+                    if (el) {
+                      el.muted = true;
+                      el.playsInline = true;
+                      el.setAttribute('playsinline', 'true');
+                      el.setAttribute('webkit-playsinline', 'true');
+                      if (streamRef.current && el.srcObject !== streamRef.current) {
+                        el.srcObject = streamRef.current;
+                        void el.play().catch(() => {});
+                      }
                     }
+                  }}
+                  onLoadedMetadata={(e) => {
+                    void e.currentTarget.play().catch(() => {});
                   }}
                   autoPlay
                   muted
@@ -2666,8 +3366,29 @@ export function CreateView({
                       return `${mirror}${scaleStr}`.trim() || undefined;
                     })(),
                   }}
-                  className="absolute inset-0 w-full h-full min-w-full min-h-full z-[1] object-cover object-center m-0 max-h-none transition-transform duration-150 opacity-100 pointer-events-none"
+                  className={`absolute inset-y-0 z-[1] object-cover object-center m-0 max-h-none transition-transform duration-150 opacity-100 pointer-events-none ${
+                    duetSource?.mode === 'duo' && duetSource.video.videoUrl
+                      ? 'left-0 w-1/2 h-full'
+                      : 'inset-0 w-full h-full min-w-full min-h-full'
+                  }`}
                 />
+
+                {/* REAL 50/50 Split-Screen Duet Source Video */}
+                {duetSource?.mode === 'duo' && duetSource.video.videoUrl && (
+                  <div className="absolute inset-y-0 right-0 w-1/2 z-[2] bg-black border-l border-white/25 overflow-hidden pointer-events-none">
+                    <video
+                      src={duetSource.video.videoUrl}
+                      autoPlay
+                      loop
+                      muted={!isRecording}
+                      playsInline
+                      className="w-full h-full object-cover"
+                    />
+                    <span className="absolute bottom-24 right-2 px-2 py-0.5 rounded-full bg-black/65 text-[10px] font-bold text-white truncate max-w-[90%]">
+                      {duetSource.video.authorHandle}
+                    </span>
+                  </div>
+                )}
 
                 {/* Soft full-screen front-camera flash fill when active */}
                 {screenTorch && (
@@ -2678,14 +3399,29 @@ export function CreateView({
                 <div className="pointer-events-none absolute inset-x-0 top-0 h-28 z-[5] bg-gradient-to-b from-black/45 to-transparent" />
                 <div className="pointer-events-none absolute inset-x-0 bottom-0 h-72 z-[5] bg-gradient-to-t from-black/80 via-black/30 to-transparent" />
 
-                {/* LIVE mode subtle overlay when no camera stream */}
+                {/* Hidden native phone camera input — lets the phone itself film or shoot */}
+                <input
+                  ref={nativeCameraInputRef}
+                  type="file"
+                  accept={mode === 'PHOTO' ? 'image/*' : 'video/*,image/*'}
+                  capture={facingMode === 'user' ? 'user' : 'environment'}
+                  disabled={uploadingMedia}
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
+
+                {/* No blocking "Ouvrir la caméra" overlay — camera opens automatically and shutter falls back seamlessly */}
+                {cameraError && !cameraActive && mode !== 'LIVE' && (
+                  <div className="pointer-events-none absolute inset-x-6 bottom-[176px] z-20 flex justify-center">
+                    <span className="px-3 py-1 rounded-full bg-black/55 text-[11px] font-medium text-white/85 text-center">
+                      Autorisez la caméra ou appuyez sur le déclencheur pour filmer
+                    </span>
+                  </div>
+                )}
+
+                {/* LIVE mode clean dark backdrop when no camera stream */}
                 {mode === 'LIVE' && !cameraActive && (
-                  <img
-                    src="/assets/images/live-backdrop.jpg"
-                    alt=""
-                    aria-hidden="true"
-                    className="absolute inset-0 w-full h-full object-cover opacity-55 pointer-events-none"
-                  />
+                  <div className="absolute inset-0 bg-gradient-to-b from-neutral-950 via-black to-neutral-950 pointer-events-none" />
                 )}
 
                 {/* Disposition overlays: 3x3 Grid or Split 2-frame */}
@@ -2960,8 +3696,8 @@ export function CreateView({
               </div>
             )}
 
-            {/* Floating Top Header: [X]   [♪ Ajouter un son / $ Revenus évolutifs]   [Right controls] */}
-            <header className="absolute top-0 inset-x-0 z-30 pt-[max(0.875rem,env(safe-area-inset-top))] px-4 flex items-start justify-between pointer-events-none">
+            {/* Floating Top Header: [X]   [♪ Ajouter un son]   [Flip | Flash | Minuteur] */}
+            <header className="absolute top-0 inset-x-0 z-30 pt-[max(0.875rem,env(safe-area-inset-top))] px-3 flex items-center justify-between gap-2 pointer-events-none">
               <button
                 type="button"
                 onClick={() => {
@@ -2969,7 +3705,7 @@ export function CreateView({
                   onClose();
                 }}
                 aria-label="Fermer la caméra"
-                className="pointer-events-auto w-9 h-9 flex items-center justify-center text-white drop-shadow-[0_1px_5px_rgba(0,0,0,0.65)] cursor-pointer active:scale-90 transition-transform"
+                className="pointer-events-auto w-9 h-9 flex items-center justify-center text-white drop-shadow-[0_1px_5px_rgba(0,0,0,0.65)] cursor-pointer active:scale-90 transition-transform shrink-0"
               >
                 <X className="w-7 h-7" strokeWidth={2.2} />
               </button>
@@ -2978,7 +3714,7 @@ export function CreateView({
                 <button
                   type="button"
                   onClick={() => setLiveGoalTrigger((n) => n + 1)}
-                  className="pointer-events-auto mt-0.5 h-9 px-3.5 rounded-full bg-black/38 hover:bg-black/55 backdrop-blur-md text-[13px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-transform shadow-sm"
+                  className="pointer-events-auto h-9 px-3.5 rounded-full bg-black/38 hover:bg-black/55 backdrop-blur-md text-[13px] font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer active:scale-95 transition-transform shadow-sm"
                 >
                   <BadgeDollarSign className="w-4 h-4 text-white shrink-0" strokeWidth={2.2} />
                   <span className="truncate max-w-[155px]">
@@ -2986,24 +3722,24 @@ export function CreateView({
                   </span>
                   <ChevronRight className="w-3.5 h-3.5 text-white/75 shrink-0" strokeWidth={2.4} />
                 </button>
-              ) : mode !== 'CRÉER' && !isRecording ? (
+              ) : !isRecording ? (
                 <button
                   type="button"
                   onClick={() => setSoundPickerOpen(true)}
-                  className="pointer-events-auto h-10 px-4 rounded-full bg-black/45 hover:bg-black/60 backdrop-blur-md text-white text-[14px] font-semibold inline-flex items-center gap-2 max-w-[215px] shadow-md cursor-pointer"
+                  className="pointer-events-auto h-9 px-3 sm:px-4 rounded-full bg-black/45 hover:bg-black/60 backdrop-blur-md text-white text-[12.5px] sm:text-[14px] font-semibold inline-flex items-center gap-1.5 max-w-[155px] sm:max-w-[215px] shadow-md cursor-pointer"
                 >
                   <Music className="w-3.5 h-3.5 text-white shrink-0" strokeWidth={2.4} />
                   <span className="truncate">
-                    {selectedSound === SOUND_LIBRARY[0].title ? 'Ajouter un son' : selectedSound}
+                    {selectedSoundTrack?.title || (selectedSound && selectedSound !== 'Son original' ? selectedSound : 'Ajouter un son')}
                   </span>
                 </button>
               ) : (
                 <div />
               )}
 
-              {/* Top-Right: LIVE circular Shield + Home buttons matching Screenshot 1, or Camera column */}
+              {/* Top-Right: LIVE buttons or exact horizontal [Flip | Flash | Minuteur] */}
               {mode === 'LIVE' ? (
-                <div className="pointer-events-auto flex items-center gap-2 mt-0.5">
+                <div className="pointer-events-auto flex items-center gap-2 shrink-0">
                   <button
                     type="button"
                     onClick={() => setLiveSafetyTipOpen((v) => !v)}
@@ -3026,16 +3762,16 @@ export function CreateView({
                     <Home className="w-[18px] h-[18px]" strokeWidth={2} />
                   </button>
                 </div>
-              ) : mode !== 'CRÉER' ? (
-                <div className="pointer-events-auto flex flex-col items-center gap-4 pt-0.5 max-h-[68vh] overflow-y-auto no-scrollbar">
+              ) : (
+                <div className="pointer-events-auto flex items-center gap-1 shrink-0">
                   <button
                     type="button"
                     onClick={() => void handleFlipCamera()}
                     aria-label="Retourner la caméra"
                     title="Retourner la caméra"
-                    className="shrink-0 w-9 h-9 flex items-center justify-center text-white drop-shadow-[0_1px_5px_rgba(0,0,0,0.7)] cursor-pointer active:scale-90 transition-transform"
+                    className="w-8 h-8 flex items-center justify-center text-white drop-shadow-[0_1px_5px_rgba(0,0,0,0.75)] cursor-pointer active:scale-90 transition-transform"
                   >
-                    <RefreshCw className="w-[26px] h-[26px]" strokeWidth={2} />
+                    <RefreshCw className="w-[22px] h-[22px]" strokeWidth={2} />
                   </button>
 
                   <button
@@ -3043,39 +3779,44 @@ export function CreateView({
                     onClick={() => void handleToggleFlash()}
                     aria-label={flashOn ? 'Désactiver le flash' : 'Activer le flash'}
                     title="Flash"
-                    className={`shrink-0 w-9 h-9 flex items-center justify-center drop-shadow-[0_1px_5px_rgba(0,0,0,0.7)] cursor-pointer active:scale-90 transition-transform ${
+                    className={`w-8 h-8 flex items-center justify-center drop-shadow-[0_1px_5px_rgba(0,0,0,0.75)] cursor-pointer active:scale-90 transition-transform ${
                       flashOn ? 'text-amber-300' : 'text-white'
                     }`}
                   >
                     {flashOn ? (
-                      <Zap className="w-[25px] h-[25px] fill-amber-300" strokeWidth={2} />
+                      <Zap className="w-[21px] h-[21px] fill-amber-300" strokeWidth={2} />
                     ) : (
-                      <ZapOff className="w-[25px] h-[25px]" strokeWidth={2} />
+                      <ZapOff className="w-[21px] h-[21px]" strokeWidth={2} />
                     )}
                   </button>
 
                   {mode !== 'TEXTE' && (
-                    <>
-                      <div className="shrink-0 w-5 h-px bg-white/35" aria-hidden="true" />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setTimerSec((t) => (t === 0 ? 3 : t === 3 ? 10 : 0))
+                      }
+                      aria-label="Minuterie"
+                      title="Minuterie"
+                      className={`relative w-8 h-8 flex items-center justify-center drop-shadow-[0_1px_5px_rgba(0,0,0,0.75)] cursor-pointer active:scale-90 transition-transform ${
+                        timerSec > 0 ? 'text-[#25F4EE]' : 'text-white'
+                      }`}
+                    >
+                      <Timer className="w-[21px] h-[21px]" strokeWidth={2} />
+                      {timerSec > 0 && (
+                        <span className="absolute -bottom-0.5 -right-0.5 text-[8.5px] font-extrabold bg-[#25F4EE] text-black px-1 rounded-full leading-tight">
+                          {timerSec}s
+                        </span>
+                      )}
+                    </button>
+                  )}
+                </div>
+              )}
+            </header>
 
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setTimerSec((t) => (t === 0 ? 3 : t === 3 ? 10 : 0))
-                        }
-                        aria-label="Minuterie"
-                        title="Minuterie"
-                        className={`shrink-0 relative w-9 h-9 flex items-center justify-center drop-shadow-[0_1px_5px_rgba(0,0,0,0.7)] cursor-pointer active:scale-90 transition-transform ${
-                          timerSec > 0 ? 'text-[#25F4EE]' : 'text-white'
-                        }`}
-                      >
-                        <Timer className="w-[25px] h-[25px]" strokeWidth={2} />
-                        {timerSec > 0 && (
-                          <span className="absolute -bottom-1 right-0 text-[9px] font-extrabold bg-[#25F4EE] text-black px-1 rounded-full leading-tight">
-                            {timerSec}s
-                          </span>
-                        )}
-                      </button>
+            {/* Secondary camera tools sit neatly below the top bar so top bar stays clean */}
+            {mode !== 'LIVE' && mode !== 'TEXTE' && (
+              <div className="pointer-events-auto absolute right-3 top-[calc(max(0.875rem,env(safe-area-inset-top))+52px)] z-30 flex flex-col items-center gap-3.5 max-h-[58vh] overflow-y-auto no-scrollbar">
 
                       <button
                         type="button"
@@ -3197,7 +3938,7 @@ export function CreateView({
                             className="shrink-0 h-8 px-2.5 rounded-full bg-black/70 backdrop-blur-md border border-white/15 text-white text-[11px] font-semibold tabular-nums inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                           >
                             <span>Vitesse</span>
-                            <span>{playbackSpeed}×</span>
+                            <span>{formatSpeedFr(playbackSpeed)}</span>
                           </button>
 
                           <button
@@ -3237,13 +3978,8 @@ export function CreateView({
                           <ChevronDown className="w-6 h-6" strokeWidth={2.4} />
                         )}
                       </button>
-                    </>
-                  )}
-                </div>
-              ) : (
-                <div className="w-9" />
-              )}
-            </header>
+              </div>
+            )}
 
             {mode === 'LIVE' && liveSafetyTipOpen && (
               <div className="absolute top-[calc(max(0.875rem,env(safe-area-inset-top))+48px)] inset-x-4 max-w-md mx-auto z-30 rounded-2xl bg-black/75 backdrop-blur-xl border border-white/15 px-4 py-3 text-white shadow-2xl flex items-start gap-3">
@@ -3267,7 +4003,7 @@ export function CreateView({
 
             {/* Floating Bottom Controls over Live Camera — EXACT match to both screenshots:
                 Mode Strip [10 min  60 s  15 s  PHOTO  TEXTE] + Shutter Row (normal OR effect-centered!) */}
-            {mode !== 'LIVE' && mode !== 'CRÉER' && (
+            {mode !== 'LIVE' && (
               <div
                 className="absolute inset-x-0 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-20 flex flex-col items-center gap-4 px-2"
                 onTouchStart={(e) => handleModeSwipeStart(e.touches[0].clientX)}
@@ -3342,17 +4078,11 @@ export function CreateView({
                             type="button"
                             onClick={() => selectFx(prevFx)}
                             aria-label={`Effet ${prevFx.label}`}
-                            className="w-12 h-12 rounded-full overflow-hidden shrink-0 border-2 border-white/75 cursor-pointer active:scale-90 transition-transform shadow-md"
+                            className={`w-12 h-12 rounded-full overflow-hidden shrink-0 border-2 border-white/75 cursor-pointer active:scale-90 transition-transform shadow-md flex items-center justify-center ${prevFx.swatchClass}`}
                           >
-                            <img
-                              src={prevFx.image}
-                              alt={prevFx.label}
-                              style={{
-                                objectPosition: prevFx.objectPos,
-                                filter: prevFx.css || undefined,
-                              }}
-                              className="w-full h-full object-cover"
-                            />
+                            <span className="text-[10px] font-extrabold text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+                              {prevFx.short}
+                            </span>
                           </button>
 
                           {/* Active effect enlarged inside big white capture ring */}
@@ -3366,16 +4096,10 @@ export function CreateView({
                             }
                             className="relative w-[84px] h-[84px] rounded-full p-1 bg-white/95 shadow-xl shrink-0 cursor-pointer active:scale-95 transition-transform"
                           >
-                            <span className="block w-full h-full rounded-full overflow-hidden border-2 border-black/10">
-                              <img
-                                src={activeFx.image}
-                                alt={activeFx.label}
-                                style={{
-                                  objectPosition: activeFx.objectPos,
-                                  filter: activeFx.css || undefined,
-                                }}
-                                className="w-full h-full object-cover"
-                              />
+                            <span className={`w-full h-full rounded-full overflow-hidden border-2 border-black/15 flex items-center justify-center ${activeFx.swatchClass}`}>
+                              <span className="text-xs font-extrabold text-white drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">
+                                {activeFx.short}
+                              </span>
                             </span>
                           </button>
 
@@ -3383,34 +4107,22 @@ export function CreateView({
                             type="button"
                             onClick={() => selectFx(nextFx)}
                             aria-label={`Effet ${nextFx.label}`}
-                            className="w-12 h-12 rounded-full overflow-hidden shrink-0 border-2 border-white/75 cursor-pointer active:scale-90 transition-transform shadow-md"
+                            className={`w-12 h-12 rounded-full overflow-hidden shrink-0 border-2 border-white/75 cursor-pointer active:scale-90 transition-transform shadow-md flex items-center justify-center ${nextFx.swatchClass}`}
                           >
-                            <img
-                              src={nextFx.image}
-                              alt={nextFx.label}
-                              style={{
-                                objectPosition: nextFx.objectPos,
-                                filter: nextFx.css || undefined,
-                              }}
-                              className="w-full h-full object-cover"
-                            />
+                            <span className="text-[10px] font-extrabold text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+                              {nextFx.short}
+                            </span>
                           </button>
 
                           <button
                             type="button"
                             onClick={() => selectFx(afterNextFx)}
                             aria-label={`Effet ${afterNextFx.label}`}
-                            className="hidden sm:block w-11 h-11 rounded-full overflow-hidden shrink-0 border-2 border-white/60 opacity-85 cursor-pointer active:scale-90 transition-transform"
+                            className={`hidden sm:flex w-11 h-11 rounded-full overflow-hidden shrink-0 border-2 border-white/60 opacity-85 cursor-pointer active:scale-90 transition-transform items-center justify-center ${afterNextFx.swatchClass}`}
                           >
-                            <img
-                              src={afterNextFx.image}
-                              alt={afterNextFx.label}
-                              style={{
-                                objectPosition: afterNextFx.objectPos,
-                                filter: afterNextFx.css || undefined,
-                              }}
-                              className="w-full h-full object-cover"
-                            />
+                            <span className="text-[9.5px] font-extrabold text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+                              {afterNextFx.short}
+                            </span>
                           </button>
                         </>
                       );
@@ -3448,17 +4160,11 @@ export function CreateView({
                             }}
                             aria-label={`Effet ${fx.label}`}
                             title={fx.label}
-                            className="w-[46px] h-[46px] rounded-full overflow-hidden shrink-0 ring-1 ring-white/30 shadow-lg cursor-pointer transition-transform active:scale-90"
+                            className={`w-[46px] h-[46px] rounded-full overflow-hidden shrink-0 ring-1 ring-white/35 shadow-lg cursor-pointer transition-transform active:scale-90 flex items-center justify-center ${fx.swatchClass}`}
                           >
-                            <img
-                              src={fx.image}
-                              alt={fx.label}
-                              style={{
-                                objectPosition: fx.objectPos,
-                                filter: fx.css || undefined,
-                              }}
-                              className="w-full h-full object-cover"
-                            />
+                            <span className="text-[10px] font-extrabold text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+                              {fx.short}
+                            </span>
                           </button>
                         ))
                       ) : null}
@@ -3557,17 +4263,11 @@ export function CreateView({
                             }}
                             aria-label={`Effet ${fx.label}`}
                             title={fx.label}
-                            className="w-[46px] h-[46px] rounded-full overflow-hidden shrink-0 ring-1 ring-white/30 shadow-lg cursor-pointer transition-transform active:scale-90"
+                            className={`w-[46px] h-[46px] rounded-full overflow-hidden shrink-0 ring-1 ring-white/35 shadow-lg cursor-pointer transition-transform active:scale-90 flex items-center justify-center ${fx.swatchClass}`}
                           >
-                            <img
-                              src={fx.image}
-                              alt={fx.label}
-                              style={{
-                                objectPosition: fx.objectPos,
-                                filter: fx.css || undefined,
-                              }}
-                              className="w-full h-full object-cover"
-                            />
+                            <span className="text-[10px] font-extrabold text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)]">
+                              {fx.short}
+                            </span>
                           </button>
                         ))
                       ) : null}
@@ -3578,15 +4278,9 @@ export function CreateView({
             )}
           </div>
 
-          {/* Bottom navigation bar: floating over full-screen camera, solid in SVG studio */}
-          <footer
-            className={
-              mode === 'CRÉER'
-                ? 'relative z-30 shrink-0 bg-black pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] px-5'
-                : 'absolute bottom-0 inset-x-0 z-30 bg-gradient-to-t from-black/75 via-black/35 to-transparent pt-5 pb-[max(1rem,env(safe-area-inset-bottom))] px-5'
-            }
-          >
-            {selectedEffectId !== 'none' && mode !== 'LIVE' && mode !== 'CRÉER' && !isRecording ? (
+          {/* Bottom navigation bar floating over full-screen camera */}
+          <footer className="absolute bottom-0 inset-x-0 z-30 bg-gradient-to-t from-black/75 via-black/35 to-transparent pt-5 pb-[max(1rem,env(safe-area-inset-bottom))] px-5">
+            {selectedEffectId !== 'none' && mode !== 'LIVE' && !isRecording ? (
               /* Screenshot 1 (5a9e1015): [Gallery]  [Bookmark | Effets | Scan pill]  [White X close] */
               <div className="max-w-md mx-auto flex items-center justify-between gap-3">
                 <label
@@ -3596,12 +4290,14 @@ export function CreateView({
                 >
                   {uploadingMedia ? (
                     <Loader2 className="w-4 h-4 animate-spin text-[#25F4EE]" />
-                  ) : (
+                  ) : currentUserAvatar ? (
                     <img
-                      src={currentUserAvatar || '/assets/images/creator-filming.jpg'}
+                      src={currentUserAvatar}
                       alt=""
                       className="w-full h-full object-cover"
                     />
+                  ) : (
+                    <Upload className="w-4 h-4 text-white" />
                   )}
                   <input
                     type="file"
@@ -3685,12 +4381,14 @@ export function CreateView({
                   <span className="relative block w-9 h-9 rounded-[8px] overflow-hidden border-[1.75px] border-white bg-neutral-900 flex items-center justify-center shadow-md">
                     {uploadingMedia ? (
                       <Loader2 className="w-4 h-4 animate-spin text-[#25F4EE]" />
-                    ) : (
+                    ) : currentUserAvatar ? (
                       <img
-                        src={currentUserAvatar || '/assets/images/creator-filming.jpg'}
+                        src={currentUserAvatar}
                         alt=""
                         className="w-full h-full object-cover object-center"
                       />
+                    ) : (
+                      <Upload className="w-4 h-4 text-white" />
                     )}
                   </span>
                   <input
@@ -3723,18 +4421,30 @@ export function CreateView({
                   })}
                 </div>
 
-                <div aria-hidden="true" />
+                {mode !== 'LIVE' ? (
+                  <button
+                    type="button"
+                    onClick={() => nativeCameraInputRef.current?.click()}
+                    title="Caméra du téléphone"
+                    aria-label="Ouvrir la caméra du téléphone"
+                    className="justify-self-end w-10 h-10 rounded-full bg-white/15 hover:bg-white/25 border border-white/30 flex items-center justify-center text-white cursor-pointer active:scale-90 transition-transform"
+                  >
+                    <Camera className="w-5 h-5" strokeWidth={2} />
+                  </button>
+                ) : (
+                  <div aria-hidden="true" />
+                )}
               </div>
             )}
           </footer>
         </>
       )}
 
-      {/* Publish Details Screen — NEXORA Pro Studio */}
+      {/* Publish Details Screen — NEXORA Pro Studio (Dark) */}
       {publishSheetOpen && (
-        <div className="fixed inset-0 z-50 bg-white text-neutral-950 flex flex-col">
+        <div className="fixed inset-0 z-50 bg-black text-white flex flex-col">
           {/* Clean Top Bar */}
-          <header className="shrink-0 h-14 px-4 sm:px-6 pt-[env(safe-area-inset-top)] border-b border-neutral-200/80 flex items-center justify-between bg-white">
+          <header className="shrink-0 h-14 px-4 sm:px-6 pt-[env(safe-area-inset-top)] border-b border-white/10 flex items-center justify-between bg-black">
             <button
               type="button"
               onClick={() => {
@@ -3742,20 +4452,14 @@ export function CreateView({
                 setPublishSheetOpen(false);
               }}
               aria-label="Retour"
-              className="w-10 h-10 -ml-2 rounded-full hover:bg-neutral-100 flex items-center justify-center cursor-pointer shrink-0"
+              className="w-10 h-10 -ml-2 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer shrink-0"
             >
-              <ChevronLeft className="w-6 h-6 text-neutral-950" strokeWidth={2.2} />
+              <ChevronLeft className="w-6 h-6 text-white" strokeWidth={2.2} />
             </button>
-            <h2 className="font-display font-bold text-[16px] text-neutral-950 truncate">
+            <h2 className="font-display font-bold text-[16px] text-white truncate">
               {mode === 'STORY' ? 'Publier en Story' : 'Publier la vidéo'}
             </h2>
-            <button
-              type="button"
-              onClick={() => setPublishSheetOpen(false)}
-              className="text-xs font-semibold text-neutral-500 hover:text-neutral-900 whitespace-nowrap shrink-0 cursor-pointer px-2 py-1"
-            >
-              Éditer
-            </button>
+            <div className="w-10 h-10 shrink-0" aria-hidden="true" />
           </header>
 
           {/* Scrollable Body — Balanced 2-Column Studio on Desktop */}
@@ -3766,7 +4470,6 @@ export function CreateView({
                 <StudioFeedPreview
                   videoUrl={activeVideoPreview}
                   imageUrl={uploadedImage}
-                  svgMarkup={mode === 'CRÉER' ? svgMarkup : undefined}
                   filterCss={activeFilterCss}
                   fitMode={fitMode}
                   coverFrameUrl={coverFrameUrl}
@@ -3776,7 +4479,12 @@ export function CreateView({
                   authorAvatar={currentUserAvatar}
                   authorVerified={currentUserVerified}
                   description={mode === 'STORY' ? textOverlay : description}
-                  musicTitle={audioMix === 'original' ? 'Son original · NEXORA' : selectedSound}
+                  musicTitle={
+                    selectedSoundTrack?.title ||
+                    (selectedSound && selectedSound !== 'Son original'
+                      ? selectedSound
+                      : 'Son original')
+                  }
                   textOverlay={textOverlay}
                   textPosition={textPosition}
                   textStyle={textStyle}
@@ -3791,7 +4499,7 @@ export function CreateView({
               {/* Right Column: Clean Structured Publish Controls */}
               <div className="max-w-2xl w-full mx-auto lg:mx-0 space-y-5">
                 {/* Description + 9:16 Vertical Cover Thumbnail */}
-                <div className="flex items-start justify-between gap-4 pb-5 border-b border-neutral-100">
+                <div className="flex items-start justify-between gap-4 pb-5 border-b border-white/10">
                   <div className="flex-1 min-w-0 space-y-2.5">
                     {mode !== 'STORY' && (
                       <input
@@ -3800,7 +4508,7 @@ export function CreateView({
                         value={title}
                         onChange={(e) => setTitle(e.target.value)}
                         placeholder="Titre de la vidéo (ex : Mon nouveau son)"
-                        className="w-full h-10 px-3 rounded-xl bg-neutral-100 text-[14px] font-semibold text-neutral-950 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-[#FE2C55]"
+                        className="w-full h-10 px-3 rounded-xl bg-[#1c1c24] border border-white/10 text-[14px] font-semibold text-white placeholder:text-neutral-500 focus:outline-none focus:ring-2 focus:ring-[#FE2C55]"
                       />
                     )}
                     {mode === 'STORY' ? (
@@ -3810,7 +4518,7 @@ export function CreateView({
                         value={textOverlay}
                         onChange={(e) => setTextOverlay(e.target.value)}
                         placeholder="Ajouter une légende à votre Story..."
-                        className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-neutral-950 placeholder:text-neutral-400 focus:outline-none"
+                        className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-white placeholder:text-neutral-500 focus:outline-none"
                       />
                     ) : (
                       <textarea
@@ -3819,21 +4527,24 @@ export function CreateView({
                         value={description}
                         onChange={(e) => setDescription(e.target.value)}
                         placeholder="Écrivez une description accrocheuse, ajoutez des #hashtags ou @mentions..."
-                        className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-neutral-950 placeholder:text-neutral-400 focus:outline-none"
+                        className="w-full resize-none bg-transparent text-[15px] leading-relaxed text-white placeholder:text-neutral-500 focus:outline-none"
                       />
                     )}
                     <div className="pt-1 flex items-center justify-between text-[11px] text-neutral-400 tabular-nums">
-                      <span>
-                        {audioMix === 'original' ? 'Son original' : selectedSound}
+                      <span className="truncate pr-2">
+                        {selectedSoundTrack?.title ||
+                          (selectedSound && selectedSound !== 'Son original'
+                            ? selectedSound
+                            : 'Son original')}
                       </span>
-                      <span>
+                      <span className="shrink-0">
                         {(mode === 'STORY' ? textOverlay : description).length} / 2 200
                       </span>
                     </div>
                   </div>
 
                   {/* Exact 9:16 Vertical Thumbnail Preview + Cover Trigger */}
-                  <div className="relative aspect-[9/16] w-[96px] sm:w-[112px] rounded-xl overflow-hidden bg-neutral-950 border border-neutral-200 shrink-0 shadow-xs">
+                  <div className="relative aspect-[9/16] w-[96px] sm:w-[112px] rounded-xl overflow-hidden bg-[#121216] border border-white/15 shrink-0 shadow-xs">
                     {coverFrameUrl || thumbnailUrl ? (
                       <img
                         src={coverFrameUrl || thumbnailUrl}
@@ -3866,7 +4577,7 @@ export function CreateView({
                         <span className="text-[10px] text-neutral-500">9:16</span>
                       </div>
                     )}
-                    <div className="absolute inset-x-0 top-0 p-1.5 bg-gradient-to-b from-black/70 to-transparent flex items-center justify-between text-[10px] font-semibold text-white tabular-nums">
+                    <div className="absolute inset-x-0 top-0 p-1.5 bg-gradient-to-b from-black/75 to-transparent flex items-center justify-between text-[10px] font-semibold text-white tabular-nums">
                       <span>9:16</span>
                       <span>
                         {Math.floor(effectiveDurationSec / 60)}:
@@ -3879,7 +4590,7 @@ export function CreateView({
                         onClick={() =>
                           setPublishPanel((p) => (p === 'cover' ? 'none' : 'cover'))
                         }
-                        className="absolute inset-x-0 bottom-0 py-2 px-1 bg-black/75 hover:bg-black/90 text-white text-[10.5px] font-semibold leading-tight text-center cursor-pointer transition-colors"
+                        className="absolute inset-x-0 bottom-0 py-2 px-1 bg-black/80 hover:bg-black text-white text-[10.5px] font-semibold leading-tight text-center cursor-pointer transition-colors"
                       >
                         Couverture
                       </button>
@@ -3888,8 +4599,8 @@ export function CreateView({
                 </div>
 
                 {/* Unboxed Technical Quality & Eligibility Summary */}
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-neutral-500 tabular-nums">
-                  <span className="font-medium text-neutral-800">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-neutral-400 tabular-nums">
+                  <span className="font-medium text-neutral-200">
                     Ratio {fitMode === 'cover' ? '9:16 plein écran' : 'adapté'}
                   </span>
                   {resolutionLabel && (
@@ -3912,7 +4623,7 @@ export function CreateView({
                   {mode !== 'STORY' && (
                     <>
                       <span aria-hidden="true">·</span>
-                      <span className={effectiveDurationSec >= 60 ? 'text-emerald-700 font-semibold' : 'text-neutral-500'}>
+                      <span className={effectiveDurationSec >= 60 ? 'text-emerald-400 font-semibold' : 'text-neutral-400'}>
                         {effectiveDurationSec >= 60 ? 'Éligible +1 min' : 'Format court (< 1 min)'}
                       </span>
                     </>
@@ -3937,9 +4648,9 @@ export function CreateView({
                   />
                 )}
 
-                {/* Quick # Hashtags / @ Mentions / Couverture Controls */}
+                {/* Quick # Hashtags / @ Mentions / Couverture / Son Controls */}
                 {mode !== 'STORY' && (
-                  <div className="space-y-3 pb-4 border-b border-neutral-100">
+                  <div className="space-y-3 pb-4 border-b border-white/10">
                     <div className="flex items-center gap-2 flex-wrap">
                       <button
                         type="button"
@@ -3948,8 +4659,8 @@ export function CreateView({
                         }
                         className={`h-9 px-3.5 rounded-lg text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                           publishPanel === 'hashtags'
-                            ? 'bg-neutral-950 text-white'
-                            : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-950'
+                            ? 'bg-[#FE2C55] text-white'
+                            : 'bg-[#1c1c24] hover:bg-white/15 border border-white/10 text-white'
                         }`}
                       >
                         <Hash className="w-3.5 h-3.5" />
@@ -3963,8 +4674,8 @@ export function CreateView({
                         }
                         className={`h-9 px-3.5 rounded-lg text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                           publishPanel === 'mentions'
-                            ? 'bg-neutral-950 text-white'
-                            : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-950'
+                            ? 'bg-[#FE2C55] text-white'
+                            : 'bg-[#1c1c24] hover:bg-white/15 border border-white/10 text-white'
                         }`}
                       >
                         <AtSign className="w-3.5 h-3.5" />
@@ -3978,8 +4689,8 @@ export function CreateView({
                         }
                         className={`h-9 px-3.5 rounded-lg text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors ${
                           publishPanel === 'cover'
-                            ? 'bg-neutral-950 text-white'
-                            : 'bg-neutral-100 hover:bg-neutral-200 text-neutral-950'
+                            ? 'bg-[#FE2C55] text-white'
+                            : 'bg-[#1c1c24] hover:bg-white/15 border border-white/10 text-white'
                         }`}
                       >
                         <ImageIcon className="w-3.5 h-3.5" />
@@ -3989,9 +4700,9 @@ export function CreateView({
                       <button
                         type="button"
                         onClick={() => setSoundPickerOpen(true)}
-                        className="h-9 px-3.5 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-neutral-950 text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                        className="h-9 px-3.5 rounded-lg bg-[#1c1c24] hover:bg-white/15 border border-white/10 text-white text-[13px] font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                       >
-                        <Music className="w-3.5 h-3.5" />
+                        <Music className="w-3.5 h-3.5 text-[#FE2C55]" />
                         <span>Son</span>
                       </button>
                     </div>
@@ -4011,7 +4722,7 @@ export function CreateView({
                                     : tag
                               )
                             }
-                            className="h-8 px-3 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-xs font-semibold text-neutral-800 cursor-pointer"
+                            className="h-8 px-3 rounded-lg bg-[#1c1c24] hover:bg-white/15 border border-white/10 text-xs font-semibold text-neutral-200 cursor-pointer"
                           >
                             {tag}
                           </button>
@@ -4029,7 +4740,7 @@ export function CreateView({
                                 prev.endsWith(' ') || prev === '' ? `${prev}@` : `${prev} @`
                               )
                             }
-                            className="h-8 px-3 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-xs font-semibold text-neutral-800 cursor-pointer"
+                            className="h-8 px-3 rounded-lg bg-[#1c1c24] hover:bg-white/15 border border-white/10 text-xs font-semibold text-neutral-200 cursor-pointer"
                           >
                             Insérer @
                           </button>
@@ -4047,7 +4758,7 @@ export function CreateView({
                                       : handle
                                 )
                               }
-                              className="h-8 px-3 rounded-lg bg-neutral-100 hover:bg-neutral-200 text-xs font-semibold text-neutral-800 cursor-pointer"
+                              className="h-8 px-3 rounded-lg bg-[#1c1c24] hover:bg-white/15 border border-white/10 text-xs font-semibold text-neutral-200 cursor-pointer"
                             >
                               {handle}
                             </button>
@@ -4060,7 +4771,7 @@ export function CreateView({
 
                 {/* Structured Settings List with Clean Toggle Switches */}
                 {mode !== 'STORY' && (
-                  <div className="divide-y divide-neutral-100">
+                  <div className="divide-y divide-white/10">
                     {/* Row 1: Visibilité */}
                     <div>
                       <button
@@ -4072,17 +4783,17 @@ export function CreateView({
                       >
                         <span className="flex items-center gap-3.5">
                           {visibility === 'everyone' ? (
-                            <Globe className="w-5 h-5 text-neutral-900 shrink-0" />
+                            <Globe className="w-5 h-5 text-white shrink-0" />
                           ) : visibility === 'friends' ? (
-                            <Users className="w-5 h-5 text-neutral-900 shrink-0" />
+                            <Users className="w-5 h-5 text-white shrink-0" />
                           ) : (
-                            <Lock className="w-5 h-5 text-neutral-900 shrink-0" />
+                            <Lock className="w-5 h-5 text-white shrink-0" />
                           )}
                           <span>
-                            <span className="block text-[14.5px] font-semibold text-neutral-950">
+                            <span className="block text-[14.5px] font-semibold text-white">
                               Visibilité
                             </span>
-                            <span className="block text-xs text-neutral-500 mt-0.5">
+                            <span className="block text-xs text-neutral-400 mt-0.5">
                               {visibility === 'everyone'
                                 ? 'Tout le monde peut voir cette publication'
                                 : visibility === 'friends'
@@ -4091,7 +4802,7 @@ export function CreateView({
                             </span>
                           </span>
                         </span>
-                        <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
+                        <ChevronRight className="w-4 h-4 text-neutral-500 shrink-0" />
                       </button>
                       {publishPanel === 'visibility' && (
                         <div className="mb-3 grid grid-cols-3 gap-2">
@@ -4112,8 +4823,8 @@ export function CreateView({
                                 }}
                                 className={`h-10 rounded-xl text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                                   active
-                                    ? 'bg-neutral-950 text-white'
-                                    : 'bg-neutral-100 text-neutral-800 hover:bg-neutral-200'
+                                    ? 'bg-[#FE2C55] text-white'
+                                    : 'bg-[#1c1c24] border border-white/10 text-neutral-200 hover:bg-white/15'
                                 }`}
                               >
                                 <Icon className="w-3.5 h-3.5" />
@@ -4135,17 +4846,17 @@ export function CreateView({
                         className="w-full py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
                       >
                         <span className="flex items-center gap-3.5">
-                          <MapPin className="w-5 h-5 text-neutral-900 shrink-0" />
+                          <MapPin className="w-5 h-5 text-white shrink-0" />
                           <span>
-                            <span className="block text-[14.5px] font-semibold text-neutral-950">
+                            <span className="block text-[14.5px] font-semibold text-white">
                               Localisation
                             </span>
-                            <span className="block text-xs text-neutral-500 mt-0.5">
+                            <span className="block text-xs text-neutral-400 mt-0.5">
                               {locationLabel.trim() || 'Ajouter une ville ou un lieu'}
                             </span>
                           </span>
                         </span>
-                        <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
+                        <ChevronRight className="w-4 h-4 text-neutral-500 shrink-0" />
                       </button>
                       {publishPanel === 'location' && (
                         <div className="mb-3">
@@ -4154,7 +4865,7 @@ export function CreateView({
                             value={locationLabel}
                             onChange={(e) => setLocationLabel(e.target.value)}
                             placeholder="Ville ou lieu (ex : Abidjan, Dakar, Paris)"
-                            className="w-full h-10 px-3.5 rounded-xl bg-neutral-100 text-sm text-neutral-950 focus:outline-none focus:ring-1 focus:ring-neutral-950"
+                            className="w-full h-10 px-3.5 rounded-xl bg-[#1c1c24] border border-white/10 text-sm text-white placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-[#FE2C55]"
                           />
                         </div>
                       )}
@@ -4170,17 +4881,17 @@ export function CreateView({
                         className="w-full py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
                       >
                         <span className="flex items-center gap-3.5 min-w-0">
-                          <PlusSquare className="w-5 h-5 text-neutral-900 shrink-0" />
+                          <PlusSquare className="w-5 h-5 text-white shrink-0" />
                           <span className="truncate">
-                            <span className="block text-[14.5px] font-semibold text-neutral-950">
+                            <span className="block text-[14.5px] font-semibold text-white">
                               Lien externe
                             </span>
-                            <span className="block text-xs text-neutral-500 mt-0.5 truncate">
+                            <span className="block text-xs text-neutral-400 mt-0.5 truncate">
                               {externalLink.trim() || 'Optionnel (https://...)'}
                             </span>
                           </span>
                         </span>
-                        <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
+                        <ChevronRight className="w-4 h-4 text-neutral-500 shrink-0" />
                       </button>
                       {publishPanel === 'link' && (
                         <div className="mb-3">
@@ -4189,7 +4900,7 @@ export function CreateView({
                             value={externalLink}
                             onChange={(e) => setExternalLink(e.target.value)}
                             placeholder="https://..."
-                            className="w-full h-10 px-3.5 rounded-xl bg-neutral-100 text-sm text-neutral-950 focus:outline-none focus:ring-1 focus:ring-neutral-950"
+                            className="w-full h-10 px-3.5 rounded-xl bg-[#1c1c24] border border-white/10 text-sm text-white placeholder:text-neutral-500 focus:outline-none focus:ring-1 focus:ring-[#FE2C55]"
                           />
                         </div>
                       )}
@@ -4205,21 +4916,21 @@ export function CreateView({
                         className="w-full py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
                       >
                         <span className="flex items-center gap-3.5">
-                          <Clapperboard className="w-5 h-5 text-neutral-900 shrink-0" />
+                          <Clapperboard className="w-5 h-5 text-white shrink-0" />
                           <span>
-                            <span className="block text-[14.5px] font-semibold text-neutral-950">
+                            <span className="block text-[14.5px] font-semibold text-white">
                               Divulgation de contenu
                             </span>
-                            <span className="block text-xs text-neutral-500 mt-0.5">
+                            <span className="block text-xs text-neutral-400 mt-0.5">
                               {disclosureOn ? 'Contenu sponsorisé signalé' : 'Contenu original non sponsorisé'}
                             </span>
                           </span>
                         </span>
-                        <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
+                        <ChevronRight className="w-4 h-4 text-neutral-500 shrink-0" />
                       </button>
                       {publishPanel === 'disclosure' && (
-                        <div className="mb-3 px-4 py-3 rounded-xl bg-neutral-50 border border-neutral-200 flex items-center justify-between gap-3">
-                          <span className="text-xs font-medium text-neutral-800">
+                        <div className="mb-3 px-4 py-3 rounded-xl bg-[#121216] border border-white/10 flex items-center justify-between gap-3">
+                          <span className="text-xs font-medium text-neutral-200">
                             Contenu sponsorisé ou commercial
                           </span>
                           <button
@@ -4228,7 +4939,7 @@ export function CreateView({
                             aria-checked={disclosureOn}
                             onClick={() => setDisclosureOn((v) => !v)}
                             className={`relative w-11 h-6 rounded-full transition-colors cursor-pointer shrink-0 ${
-                              disclosureOn ? 'bg-[#FE2C55]' : 'bg-neutral-300'
+                              disclosureOn ? 'bg-[#FE2C55]' : 'bg-white/20'
                             }`}
                           >
                             <span
@@ -4241,7 +4952,7 @@ export function CreateView({
                       )}
                     </div>
 
-                    {/* Row 5: Plus d'options (Always clean modern toggle switches) */}
+                    {/* Row 5: Plus d'options */}
                     <div>
                       <button
                         type="button"
@@ -4251,20 +4962,20 @@ export function CreateView({
                         className="w-full py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
                       >
                         <span className="flex items-center gap-3.5">
-                          <Settings className="w-5 h-5 text-neutral-900 shrink-0" />
+                          <Settings className="w-5 h-5 text-white shrink-0" />
                           <span>
-                            <span className="block text-[14.5px] font-semibold text-neutral-950">
+                            <span className="block text-[14.5px] font-semibold text-white">
                               Options avancées
                             </span>
-                            <span className="block text-xs text-neutral-500 mt-0.5">
+                            <span className="block text-xs text-neutral-400 mt-0.5">
                               Commentaires, Duo, Collage, téléchargement
                             </span>
                           </span>
                         </span>
-                        <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
+                        <ChevronRight className="w-4 h-4 text-neutral-500 shrink-0" />
                       </button>
                       {publishPanel === 'options' && (
-                        <div className="mb-3 rounded-2xl bg-neutral-50 border border-neutral-200 divide-y divide-neutral-200/70">
+                        <div className="mb-3 rounded-2xl bg-[#121216] border border-white/10 divide-y divide-white/10">
                           {[
                             {
                               label: 'Autoriser les commentaires',
@@ -4289,7 +5000,7 @@ export function CreateView({
                             },
                             {
                               label: 'Déclarer en format long (+1 min)',
-                              sub: 'Éligible au Programme Récompenses (15 pays)',
+                              sub: 'Éligible au Programme Récompenses (tous les pays)',
                               checked: effectiveDurationSec >= 60,
                               toggle: () => {
                                 if (videoDurationReal >= 60) return;
@@ -4302,12 +5013,12 @@ export function CreateView({
                               className="flex items-center justify-between gap-3 px-4 py-3"
                             >
                               <div className="min-w-0">
-                                <span className="text-xs font-semibold text-neutral-900 inline-flex items-center gap-1.5">
-                                  {row.icon && <row.icon className="w-3.5 h-3.5 text-neutral-500" />}
+                                <span className="text-xs font-semibold text-white inline-flex items-center gap-1.5">
+                                  {row.icon && <row.icon className="w-3.5 h-3.5 text-neutral-400" />}
                                   <span>{row.label}</span>
                                 </span>
                                 {row.sub && (
-                                  <p className="text-[11px] text-neutral-500 mt-0.5">{row.sub}</p>
+                                  <p className="text-[11px] text-neutral-400 mt-0.5">{row.sub}</p>
                                 )}
                               </div>
                               <button
@@ -4316,7 +5027,7 @@ export function CreateView({
                                 aria-checked={row.checked}
                                 onClick={row.toggle}
                                 className={`relative w-11 h-6 rounded-full transition-colors cursor-pointer shrink-0 ${
-                                  row.checked ? 'bg-[#FE2C55]' : 'bg-neutral-300'
+                                  row.checked ? 'bg-[#FE2C55]' : 'bg-white/20'
                                 }`}
                               >
                                 <span
@@ -4341,15 +5052,15 @@ export function CreateView({
                         className="w-full py-3.5 flex items-center justify-between gap-3 text-left cursor-pointer"
                       >
                         <span className="flex items-center gap-3.5">
-                          <Share2 className="w-5 h-5 text-neutral-900 shrink-0" />
-                          <span className="text-[14.5px] font-semibold text-neutral-950">
+                          <Share2 className="w-5 h-5 text-white shrink-0" />
+                          <span className="text-[14.5px] font-semibold text-white">
                             Partager après publication
                           </span>
                         </span>
-                        <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
+                        <ChevronRight className="w-4 h-4 text-neutral-500 shrink-0" />
                       </button>
                       {publishPanel === 'share' && (
-                        <div className="mb-3 p-3 rounded-2xl bg-neutral-50 border border-neutral-200 space-y-2">
+                        <div className="mb-3 p-3 rounded-2xl bg-[#121216] border border-white/10 space-y-2">
                           <div className="grid grid-cols-2 gap-2">
                             <button
                               type="button"
@@ -4361,7 +5072,7 @@ export function CreateView({
                                   showStatus('Copie impossible sur ce navigateur.', 'error');
                                 }
                               }}
-                              className="h-10 rounded-xl bg-white border border-neutral-200 text-xs font-semibold text-neutral-900 inline-flex items-center justify-center gap-1.5 cursor-pointer hover:bg-neutral-100"
+                              className="h-10 rounded-xl bg-[#1c1c24] border border-white/10 text-xs font-semibold text-white inline-flex items-center justify-center gap-1.5 cursor-pointer hover:bg-white/15"
                             >
                               <Copy className="w-3.5 h-3.5" />
                               <span>Copier le lien</span>
@@ -4383,7 +5094,7 @@ export function CreateView({
                                   showStatus('Partage système indisponible sur cet appareil.', 'info', 2200);
                                 }
                               }}
-                              className="h-10 rounded-xl bg-neutral-950 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer hover:bg-neutral-800"
+                              className="h-10 rounded-xl bg-white text-black text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer hover:bg-neutral-200"
                             >
                               <Share2 className="w-3.5 h-3.5" />
                               <span>Partager</span>
@@ -4398,34 +5109,17 @@ export function CreateView({
             </div>
           </div>
 
-          {/* Sticky Bottom Dual Actions: Brouillon | Publier + Real Upload Progress */}
-          <div className="shrink-0 bg-white border-t border-neutral-200/80 px-4 sm:px-6 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
-            {uploadingMedia && (
-              <div className="max-w-5xl mx-auto mb-2.5 space-y-1">
-                <div className="flex items-center justify-between text-xs font-semibold text-neutral-700">
-                  <span className="inline-flex items-center gap-1.5">
-                    <Loader2 className="w-3.5 h-3.5 animate-spin text-[#FE2C55]" />
-                    <span>Envoi de la vidéo vers le serveur...</span>
-                  </span>
-                  <span className="tabular-nums">{uploadProgress} %</span>
-                </div>
-                <div className="h-1.5 rounded-full bg-neutral-100 overflow-hidden">
-                  <div
-                    className="h-full rounded-full bg-[#FE2C55] transition-all duration-150"
-                    style={{ width: `${Math.max(5, uploadProgress)}%` }}
-                  />
-                </div>
-              </div>
-            )}
+          {/* Sticky Bottom Dual Actions: Brouillons | Publier (always clickable, background upload) */}
+          <div className="shrink-0 bg-black border-t border-white/10 px-4 sm:px-6 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))]">
 
             {statusMsg && !uploadingMedia && (
               <div
                 className={`max-w-5xl mx-auto mb-2.5 px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-2 ${
                   statusTone === 'error'
-                    ? 'bg-rose-50 text-[#d91e43] border border-rose-200'
+                    ? 'bg-[#FE2C55]/15 text-[#ff708c] border border-[#FE2C55]/30'
                     : statusTone === 'success'
-                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
-                      : 'bg-neutral-100 text-neutral-800 border border-neutral-200'
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                      : 'bg-[#1c1c24] text-neutral-200 border border-white/10'
                 }`}
               >
                 {statusTone === 'error' ? (
@@ -4451,7 +5145,7 @@ export function CreateView({
                 <button
                   type="button"
                   onClick={handleSaveDraftClick}
-                  className="h-12 rounded-xl bg-white hover:bg-neutral-50 border border-neutral-200 text-neutral-950 text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
+                  className="h-12 rounded-xl bg-[#1c1c24] hover:bg-white/15 border border-white/10 text-white text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors"
                 >
                   <TTDraftStackIcon className="w-[18px] h-[18px]" />
                   <span>Brouillons</span>
@@ -4460,18 +5154,18 @@ export function CreateView({
 
               <button
                 type="button"
-                disabled={uploadingMedia || publishing}
+                disabled={publishing || processingVideo}
                 onClick={() => void handlePublishClick()}
                 className="h-12 rounded-xl bg-[#FE2C55] hover:bg-[#e8244b] disabled:opacity-50 text-white text-sm font-bold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors shadow-xs"
               >
-                {publishing || uploadingMedia ? (
+                {publishing || processingVideo ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <TTPublishArrowIcon className="w-[18px] h-[18px]" />
                 )}
                 <span>
-                  {uploadingMedia
-                    ? `Envoi (${uploadProgress} %)`
+                  {processingVideo
+                    ? 'Montage audio/vidéo…'
                     : publishing
                       ? 'Publication...'
                       : mode === 'STORY'
@@ -4484,55 +5178,65 @@ export function CreateView({
         </div>
       )}
 
-      {/* Sound Picker Modal */}
-      {soundPickerOpen && (
-        <div className="fixed inset-0 z-50 bg-black/80 flex items-end sm:items-center justify-center p-4">
-          <div className="w-full max-w-md bg-neutral-950 border border-neutral-800 rounded-3xl p-5 space-y-3">
-            <div className="flex items-center justify-between">
-              <h3 className="font-display font-bold text-base">
-                Ajouter un son
-              </h3>
-              <button
-                type="button"
-                onClick={() => setSoundPickerOpen(false)}
-                className="w-9 h-9 rounded-full hover:bg-neutral-800 flex items-center justify-center cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="space-y-2">
-              {SOUND_LIBRARY.map((s) => {
-                const isSel = s.title === selectedSound;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedSound(s.title);
-                      setSoundPickerOpen(false);
-                    }}
-                    className={`w-full p-3 rounded-xl border text-left flex items-center justify-between gap-3 cursor-pointer ${
-                      isSel
-                        ? 'border-[#FE2C55] bg-[#FE2C55]/10'
-                        : 'border-neutral-800 hover:bg-neutral-900'
-                    }`}
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-semibold text-white truncate">
-                        {s.title}
-                      </div>
-                      <div className="text-[11px] text-neutral-400">
-                        Durée : {s.duration}
-                      </div>
-                    </div>
-                    {isSel && <Check className="w-4 h-4 text-[#FE2C55] shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Real Server-Backed Sound Library Picker */}
+      <SoundPickerSheet
+        open={soundPickerOpen}
+        selectedSoundId={selectedSoundTrack?.id}
+        selectedSoundTitle={selectedSound !== 'Son original' ? selectedSound : undefined}
+        currentUserHandle={currentUserHandle}
+        onSelectSound={(sound) => {
+          setSelectedSoundTrack(sound);
+          setSelectedSound(sound.title);
+          setAudioMix('mix');
+          showStatus(`Son ajouté : ${sound.title}`, 'success', 2000);
+        }}
+        onClearSound={() => {
+          setSelectedSoundTrack(null);
+          setSelectedSound('Son original');
+          onClearInitialSound?.();
+        }}
+        onClose={() => setSoundPickerOpen(false)}
+      />
+
+      {/* Real Voiceover Recording & 3-Channel Audio Mixer */}
+      <VoiceoverMixerSheet
+        open={mixerSheetOpen}
+        hasMusic={Boolean(selectedSoundTrack)}
+        musicTitle={selectedSoundTrack?.title}
+        originalVolume={originalVolume}
+        musicVolume={musicVolume}
+        voiceoverVolume={voiceoverVolume}
+        voiceoverUrl={voiceoverUrl}
+        videoDurationSec={videoDurationReal || durationSec}
+        onChangeOriginalVolume={(v) => {
+          setOriginalVolume(v);
+          if (uploadedPreviewVideoRef.current) {
+            uploadedPreviewVideoRef.current.volume = Math.max(0, Math.min(1, v));
+          }
+        }}
+        onChangeMusicVolume={(v) => {
+          setMusicVolume(v);
+          if (previewMusicAudioRef.current) {
+            previewMusicAudioRef.current.volume = Math.max(0, Math.min(1, v));
+          }
+        }}
+        onChangeVoiceoverVolume={(v) => {
+          setVoiceoverVolume(v);
+          if (previewVoiceAudioRef.current) {
+            previewVoiceAudioRef.current.volume = Math.max(0, Math.min(1, v));
+          }
+        }}
+        onChangeVoiceoverUrl={setVoiceoverUrl}
+        onOpenSoundPicker={() => setSoundPickerOpen(true)}
+        onPreviewPlay={() => {
+          const v = uploadedPreviewVideoRef.current;
+          if (v) {
+            v.currentTime = trimStart || 0;
+            void v.play().catch(() => {});
+          }
+        }}
+        onClose={() => setMixerSheetOpen(false)}
+      />
 
       {/* Drafts Modal */}
       {draftsDrawerOpen && (

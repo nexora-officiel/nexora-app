@@ -61,8 +61,31 @@ export interface VideoComment {
   text: string;
   timeAgo: string;
   likes: number;
+  isLiked?: boolean;
+  isPinned?: boolean;
   parentId?: string;
   replyToHandle?: string;
+}
+
+export interface SoundTrack {
+  id: string;
+  title: string;
+  artist: string;
+  authorHandle: string;
+  audioUrl: string;
+  durationSec: number;
+  source: 'library' | 'video';
+  sourceVideoId?: string;
+  license: 'original' | 'cc' | 'licensed';
+  usageCount: number;
+  createdAt: number;
+}
+
+export interface PlaylistItem {
+  id: string;
+  name: string;
+  videoIds: string[];
+  createdAt: number;
 }
 
 export interface VideoPost {
@@ -95,6 +118,11 @@ export interface VideoPost {
   isFriendPost?: boolean;
   description: string;
   musicTitle: string;
+  soundId?: string;
+  soundUrl?: string;
+  originalVolume?: number;
+  musicVolume?: number;
+  voiceoverVolume?: number;
   likesCount: number;
   commentsCount: number;
   bookmarksCount: number;
@@ -104,6 +132,7 @@ export interface VideoPost {
   isLiked: boolean;
   isBookmarked: boolean;
   isReposted?: boolean;
+  isPinned?: boolean;
   stickers?: string[];
   playbackSpeed?: number;
   visibility?: 'everyone' | 'friends' | 'private';
@@ -116,7 +145,23 @@ export interface VideoPost {
   locationLabel?: string;
   externalLink?: string;
   isSponsored?: boolean;
+  isPromoted?: boolean;
   isHiddenByAdmin?: boolean;
+  replyToComment?: {
+    commentId: string;
+    authorHandle: string;
+    text: string;
+  };
+  autoCaptions?: string;
+  poll?: {
+    question: string;
+    options: string[];
+    votes: number[];
+    myVoteIndex?: number | null;
+  };
+  questionSticker?: {
+    prompt: string;
+  };
   comments: VideoComment[];
   countryCode: EligibleCountryCode;
 }
@@ -293,6 +338,9 @@ export interface MessageThread {
     sender: 'them' | 'me';
     text: string;
     time: string;
+    replyToId?: string;
+    replyToText?: string;
+    reactions?: Record<string, string[]>;
   }>;
 }
 
@@ -430,13 +478,22 @@ export interface AppSettings {
   allowVideoDownloads: boolean;
   commentsAudience: 'everyone' | 'friends' | 'off';
   messagesAudience: 'everyone' | 'friends' | 'off';
+  duetAudience: 'everyone' | 'friends' | 'off';
+  stitchAudience: 'everyone' | 'friends' | 'off';
+  mentionsAudience: 'everyone' | 'friends' | 'off';
+  likedVideosVisibility: 'everyone' | 'only_me';
+  followingListVisibility: 'everyone' | 'only_me';
   autoPlayVideos: boolean;
+  autoScroll: boolean;
+  showCaptions: boolean;
+  filteredKeywords: string[];
   dataSaver: boolean;
   lowBandwidthMode: boolean;
   videoQuality: VideoQualityMode;
   smartCacheEnabled: boolean;
   preloadMode: PreloadStrategy;
   appLanguage: 'fr' | 'en' | 'es';
+  darkMode?: boolean;
   screenTimeLimitMin: 0 | 40 | 60 | 90;
   notifications: {
     likes: boolean;
@@ -500,6 +557,7 @@ export interface AdminUserSummary {
   isVerified: boolean;
   isProfessional: boolean;
   isSuspended: boolean;
+  isAdmin?: boolean;
   monetizationEnabled: boolean;
   videosCount: number;
   followersCount: number;

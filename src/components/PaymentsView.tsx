@@ -196,9 +196,7 @@ export function PaymentsView({
               }`}
             />
             <span className="text-xs font-semibold text-neutral-900">
-              {monetizationEligible
-                ? 'Monétisation vidéo et LIVE actifs'
-                : 'Cadeaux LIVE actifs (hors 15 pays éligibles)'}
+              Monétisation vidéo et LIVE actifs dans tous les pays
             </span>
           </div>
           <span className="text-xs text-neutral-500 tabular-nums">

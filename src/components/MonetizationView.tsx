@@ -222,15 +222,7 @@ export function MonetizationView({
       <div className="max-w-xl w-full mx-auto flex-1 px-5 pt-2 pb-6 flex flex-col gap-7">
         {!monetizationEligible ? (
           <div className="space-y-6 pt-2">
-            <section className="relative rounded-2xl bg-neutral-950 text-white p-6 space-y-4 overflow-hidden shadow-sm">
-              <img
-                src="/assets/images/creator-filming.jpg"
-                alt=""
-                aria-hidden="true"
-                referrerPolicy="no-referrer"
-                className="absolute inset-0 w-full h-full object-cover opacity-35"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/75 to-black/55" />
+            <section className="relative rounded-2xl bg-gradient-to-br from-[#1c1018] via-[#121216] to-[#0b161b] border border-white/10 text-white p-6 space-y-4 overflow-hidden">
               <div className="relative z-10 space-y-4">
                 <div className="inline-flex items-center gap-2 text-xs font-semibold text-[#25F4EE]">
                   <Globe2 className="w-4 h-4" />
@@ -323,26 +315,23 @@ export function MonetizationView({
               </p>
             </section>
 
-            {/* 3 Modern Photographic Feature Cards (zero cartoon SVG drawings) */}
+            {/* 3 Clean Reward Program Feature Cards */}
             <section className="space-y-3">
               {[
                 {
-                  img: '/assets/images/creator-filming.jpg',
-                  alt: 'Créateur filmant une vidéo verticale en studio',
+                  accent: 'from-[#28121c] to-[#121216]',
                   kicker: 'Formats longs',
                   title: 'Des récompenses pour vos vidéos de plus de 1 minute',
                   detail: 'Revenus calculés sur les vues qualifiées depuis le fil Pour toi.',
                 },
                 {
-                  img: '/assets/images/video-quality.jpg',
-                  alt: 'Caméra cinéma et smartphone pour vidéo haute qualité',
+                  accent: 'from-[#0e1f24] to-[#121216]',
                   kicker: 'Qualité & originalité',
                   title: 'Un RPM plus élevé pour le contenu soigné',
                   detail: 'La rétention, la netteté et l’engagement boostent vos gains mensuels.',
                 },
                 {
-                  img: '/assets/images/creators-collab.jpg',
-                  alt: 'Deux créateurs collaborant sur smartphone',
+                  accent: 'from-[#1a1626] to-[#121216]',
                   kicker: 'Communauté',
                   title: 'Grandissez et monétisez avec les créateurs tendance',
                   detail: 'Cumulez vos récompenses vidéo avec les cadeaux reçus en LIVE.',
@@ -350,24 +339,16 @@ export function MonetizationView({
               ].map((card) => (
                 <article
                   key={card.title}
-                  className="relative h-44 sm:h-48 rounded-2xl overflow-hidden bg-neutral-950 border border-neutral-200/80 shadow-sm"
+                  className={`relative rounded-2xl overflow-hidden bg-gradient-to-br ${card.accent} border border-white/10`}
                 >
-                  <img
-                    src={card.img}
-                    alt={card.alt}
-                    loading="lazy"
-                    referrerPolicy="no-referrer"
-                    className="absolute inset-0 w-full h-full object-cover object-center"
-                  />
-                  <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/45 to-black/15" />
-                  <div className="relative h-full p-5 flex flex-col justify-end text-white">
-                    <span className="text-[11px] font-semibold text-white/80 tracking-wide">
+                  <div className="relative p-5 flex flex-col justify-end text-white">
+                    <span className="text-[11px] font-semibold text-[#FE2C55] tracking-wide">
                       {card.kicker}
                     </span>
-                    <h3 className="font-display font-bold text-lg leading-snug mt-0.5 max-w-[92%]">
+                    <h3 className="font-display font-bold text-lg leading-snug mt-0.5 max-w-[95%]">
                       {card.title}
                     </h3>
-                    <p className="text-xs text-white/75 mt-1 max-w-[90%]">
+                    <p className="text-xs text-neutral-300 mt-1 max-w-[95%]">
                       {card.detail}
                     </p>
                   </div>

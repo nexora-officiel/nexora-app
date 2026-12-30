@@ -571,7 +571,7 @@ export const ALL_COUNTRIES: EligibleCountry[] = [
     currencySymbol: meta.currencySymbol,
     flag: meta.flag,
     region: meta.region,
-    monetizationEligible: false,
+    monetizationEligible: true,
     paymentMethods: buildDefaultMethodsForCountry(meta.dialCode, meta.currency),
   })),
 ];

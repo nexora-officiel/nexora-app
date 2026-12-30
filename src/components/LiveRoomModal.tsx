@@ -1096,14 +1096,7 @@ export function LiveRoomModal({
                       }`}
                     />
                   ) : (
-                    <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-center p-6">
-                      <img
-                        src="/assets/images/live-backdrop.jpg"
-                        alt=""
-                        aria-hidden="true"
-                        className="absolute inset-0 w-full h-full object-cover object-center opacity-75"
-                      />
-                      <div className="absolute inset-0 bg-black/50" />
+                    <div className="absolute inset-0 bg-black flex flex-col items-center justify-center gap-3 text-center p-6">
                       <div className="relative z-10 flex flex-col items-center gap-3">
                         <div className="w-14 h-14 rounded-full bg-white/10 backdrop-blur-md border border-white/15 flex items-center justify-center">
                           {hostMeta.liveMode === 'gaming' ? (

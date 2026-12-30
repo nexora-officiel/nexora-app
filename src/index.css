@@ -159,3 +159,125 @@
     animation: none;
   }
 }
+
+/* Global Dark Mode (default TikTok-inspired black / white / red-pink aesthetic) */
+html[data-theme='dark'],
+html[data-theme='dark'] body {
+  background-color: #000000;
+  color: #ffffff;
+  color-scheme: dark;
+}
+
+html[data-theme='dark'] .bg-white {
+  background-color: #0b0b0f !important;
+  color: #ffffff;
+}
+
+html[data-theme='dark'] .bg-white\/95,
+html[data-theme='dark'] .bg-white\/90,
+html[data-theme='dark'] .bg-white\/85,
+html[data-theme='dark'] .bg-white\/80 {
+  background-color: rgba(11, 11, 15, 0.94) !important;
+  color: #ffffff;
+}
+
+html[data-theme='dark'] .bg-neutral-50,
+html[data-theme='dark'] .bg-neutral-50\/70,
+html[data-theme='dark'] .bg-neutral-50\/80,
+html[data-theme='dark'] .bg-\[\#F8F8F8\],
+html[data-theme='dark'] .bg-\[\#F6F6F6\] {
+  background-color: #121218 !important;
+  color: #ffffff;
+}
+
+html[data-theme='dark'] .bg-neutral-100,
+html[data-theme='dark'] .bg-neutral-200,
+html[data-theme='dark'] .bg-\[\#F1F1F2\],
+html[data-theme='dark'] .bg-\[\#F5F5F7\],
+html[data-theme='dark'] .bg-\[\#EBEBEC\] {
+  background-color: #1c1c24 !important;
+  color: #f4f4f5;
+}
+
+html[data-theme='dark'] .bg-rose-50 {
+  background-color: rgba(254, 44, 85, 0.14) !important;
+}
+
+html[data-theme='dark'] .bg-emerald-50 {
+  background-color: rgba(16, 185, 129, 0.14) !important;
+}
+
+html[data-theme='dark'] .bg-amber-50,
+html[data-theme='dark'] .bg-amber-100 {
+  background-color: rgba(250, 206, 21, 0.14) !important;
+}
+
+html[data-theme='dark'] .bg-neutral-300 {
+  background-color: #343442 !important;
+}
+
+html[data-theme='dark'] .hover\:bg-neutral-50:hover,
+html[data-theme='dark'] .hover\:bg-neutral-50\/70:hover,
+html[data-theme='dark'] .hover\:bg-neutral-100:hover,
+html[data-theme='dark'] .hover\:bg-neutral-200:hover {
+  background-color: #252530 !important;
+}
+
+html[data-theme='dark'] .border-neutral-100,
+html[data-theme='dark'] .border-neutral-200,
+html[data-theme='dark'] .border-neutral-200\/90,
+html[data-theme='dark'] .border-neutral-200\/80,
+html[data-theme='dark'] .border-neutral-200\/70,
+html[data-theme='dark'] .border-neutral-300,
+html[data-theme='dark'] .divide-neutral-100 > :not([hidden]) ~ :not([hidden]),
+html[data-theme='dark'] .divide-neutral-200 > :not([hidden]) ~ :not([hidden]) {
+  border-color: #262632 !important;
+}
+
+html[data-theme='dark'] .border-black {
+  border-color: #ffffff !important;
+}
+
+html[data-theme='dark'] .text-black,
+html[data-theme='dark'] .hover\:text-black:hover,
+html[data-theme='dark'] .text-neutral-950,
+html[data-theme='dark'] .text-neutral-900,
+html[data-theme='dark'] .text-neutral-800 {
+  color: #ffffff !important;
+}
+
+html[data-theme='dark'] .text-neutral-700,
+html[data-theme='dark'] .text-neutral-600 {
+  color: #b8b8c6 !important;
+}
+
+html[data-theme='dark'] .text-neutral-500 {
+  color: #9292a3 !important;
+}
+
+html[data-theme='dark'] input,
+html[data-theme='dark'] select,
+html[data-theme='dark'] textarea {
+  color: #ffffff;
+}
+
+html[data-theme='dark'] input::placeholder,
+html[data-theme='dark'] textarea::placeholder {
+  color: #7c7c8e;
+}
+
+html[data-theme='dark'] button.bg-neutral-950.text-white {
+  background-color: #fe2c55 !important;
+  color: #ffffff !important;
+}
+
+html[data-theme='dark'] button.bg-neutral-950.text-white:hover,
+html[data-theme='dark'] button.hover\:bg-neutral-800:hover {
+  background-color: #e8244b !important;
+}
+
+html[data-theme='dark'] .bg-gradient-to-b.from-white,
+html[data-theme='dark'] .bg-gradient-to-t.from-white {
+  --tw-gradient-from: #000000 !important;
+}
+

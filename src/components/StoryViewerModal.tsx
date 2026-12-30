@@ -6,12 +6,14 @@ import {
   Pause,
   Play,
   Plus,
+  Send,
   Trash2,
   X,
 } from 'lucide-react';
 import { ResolvedVideoQuality, StoryItem, UserRole } from '../types/nexora';
 import { NexoraAvatarCrest, VerifiedBadge } from './NexoraLogo';
 import { buildAdaptiveMediaUrl } from '../utils/videoEngine';
+import { apiFetch } from '../utils/apiClient';
 
 interface StoryViewerModalProps {
   stories: StoryItem[];
@@ -52,7 +54,57 @@ export function StoryViewerModal({
   const [paused, setPaused] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [replyText, setReplyText] = useState('');
+  const [replyBusy, setReplyBusy] = useState(false);
+  const [storyFeedback, setStoryFeedback] = useState<string | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+
+  const showStoryFeedback = (msg: string) => {
+    setStoryFeedback(msg);
+    window.setTimeout(() => setStoryFeedback(null), 1800);
+  };
+
+  const handleReactStory = async (emoji: string) => {
+    if (!current) return;
+    try {
+      const res = await apiFetch(`/api/stories/${encodeURIComponent(current.id)}/react`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ emoji }),
+      });
+      if (res.ok) {
+        showStoryFeedback(`Réaction ${emoji} envoyée`);
+      } else {
+        showStoryFeedback('Connectez-vous pour réagir');
+      }
+    } catch {
+      showStoryFeedback('Erreur réseau');
+    }
+  };
+
+  const handleReplyStory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!current || !replyText.trim()) return;
+    setReplyBusy(true);
+    try {
+      const res = await apiFetch(`/api/stories/${encodeURIComponent(current.id)}/reply`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: replyText.trim() }),
+      });
+      if (res.ok) {
+        setReplyText('');
+        showStoryFeedback('Réponse envoyée en message privé');
+      } else {
+        const d = (await res.json().catch(() => null)) as { error?: string } | null;
+        showStoryFeedback(d?.error || 'Connectez-vous pour répondre');
+      }
+    } catch {
+      showStoryFeedback('Erreur réseau');
+    } finally {
+      setReplyBusy(false);
+    }
+  };
 
   const safeIndex = Math.min(index, Math.max(0, stories.length - 1));
   const current = stories[safeIndex];
@@ -228,8 +280,14 @@ export function StoryViewerModal({
           </div>
         </div>
 
-        {/* Media Content */}
-        <div className="relative flex-1 flex items-center justify-center overflow-hidden">
+        {/* Media Content (hold anywhere to pause story) */}
+        <div
+          onPointerDown={() => setPaused(true)}
+          onPointerUp={() => setPaused(false)}
+          onPointerCancel={() => setPaused(false)}
+          onPointerLeave={() => setPaused(false)}
+          className="relative flex-1 flex items-center justify-center overflow-hidden touch-none"
+        >
           {current.mediaType === 'video' && current.videoUrl ? (
             <video
               key={current.id}
@@ -306,26 +364,70 @@ export function StoryViewerModal({
           </button>
         </div>
 
-        <div className="px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] bg-black/90 border-t border-neutral-900 flex items-center justify-between text-xs text-neutral-400">
-          <span>Story 24h · NEXORA</span>
-          <span>
-            {safeIndex + 1} / {stories.length}
-          </span>
+        {storyFeedback && (
+          <div className="absolute bottom-24 left-1/2 -translate-x-1/2 z-40 px-3.5 py-1.5 rounded-full bg-black/80 text-white text-xs font-semibold shadow-lg whitespace-nowrap">
+            {storyFeedback}
+          </div>
+        )}
+
+        <div className="px-3.5 py-3 pb-[max(0.85rem,env(safe-area-inset-bottom))] bg-black/95 border-t border-neutral-900 space-y-2.5">
+          {current.authorHandle.toLowerCase() !== currentUserHandle.toLowerCase() ? (
+            <>
+              <div className="flex items-center justify-between gap-1">
+                {(['❤️', '🔥', '👏', '😂', '😮', '🙌'] as const).map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => void handleReactStory(emoji)}
+                    className="flex-1 h-9 rounded-full bg-white/10 hover:bg-white/20 text-base flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
+              <form onSubmit={(e) => void handleReplyStory(e)} className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={replyText}
+                  onFocus={() => setPaused(true)}
+                  onBlur={() => setPaused(false)}
+                  onChange={(e) => setReplyText(e.target.value)}
+                  placeholder={`Répondre à ${current.authorName}...`}
+                  className="flex-1 min-w-0 h-10 px-4 rounded-full bg-white/10 border border-white/20 text-sm text-white placeholder:text-white/60 focus:outline-none focus:border-white/50"
+                />
+                <button
+                  type="submit"
+                  disabled={replyBusy || !replyText.trim()}
+                  aria-label="Envoyer la réponse"
+                  className="w-10 h-10 rounded-full bg-[#FE2C55] disabled:opacity-40 text-white flex items-center justify-center cursor-pointer shrink-0"
+                >
+                  <Send className="w-4 h-4" />
+                </button>
+              </form>
+            </>
+          ) : (
+            <div className="flex items-center justify-between text-xs text-neutral-400 px-1">
+              <span>Story 24h · NEXORA</span>
+              <span>
+                {safeIndex + 1} / {stories.length}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Confirm Delete Story Modal */}
         {confirmDeleteId && (
-          <div className="absolute inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-center justify-center p-5">
-            <div className="w-full max-w-sm bg-white text-neutral-950 rounded-3xl p-5 space-y-4 shadow-2xl">
+          <div className="absolute inset-0 z-40 bg-black/80 backdrop-blur-xs flex items-center justify-center p-5">
+            <div className="w-full max-w-sm bg-[#1c1c24] border border-white/10 text-white rounded-3xl p-5 space-y-4 shadow-2xl">
               <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-2xl bg-[#FE2C55]/10 text-[#FE2C55] flex items-center justify-center shrink-0">
+                <div className="w-10 h-10 rounded-2xl bg-[#FE2C55]/15 text-[#FE2C55] flex items-center justify-center shrink-0">
                   <AlertTriangle className="w-5 h-5" />
                 </div>
                 <div>
-                  <h3 className="font-display font-bold text-base">
+                  <h3 className="font-display font-bold text-base text-white">
                     Supprimer cette story ?
                   </h3>
-                  <p className="text-xs text-neutral-600 mt-1">
+                  <p className="text-xs text-neutral-300 mt-1">
                     Cette story sera retirée immédiatement pour tous les utilisateurs.
                   </p>
                 </div>
@@ -334,7 +436,7 @@ export function StoryViewerModal({
                 <button
                   type="button"
                   onClick={() => setConfirmDeleteId(null)}
-                  className="h-11 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-neutral-900 text-sm font-semibold cursor-pointer"
+                  className="h-11 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm font-semibold cursor-pointer"
                 >
                   Annuler
                 </button>

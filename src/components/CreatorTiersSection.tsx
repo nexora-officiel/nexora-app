@@ -66,9 +66,7 @@ export function CreatorTiersSection({
     {
       level: 'Palier 3',
       title: 'Programme Récompenses',
-      subtitle: eligible
-        ? `Disponible dans ${country.flag} ${country.name}`
-        : 'Réservé aux 15 pays éligibles (LIVE actif partout)',
+      subtitle: `Disponible dans tous les pays (${country.flag} ${country.name})`,
       requirementLabel: `${profile.followersCount.toLocaleString('fr-FR')} / 10 000 abonnés · ${monthlyViewsCount.toLocaleString('fr-FR')} / 100 000 vues (30 j)`,
       rewardLabel: 'Paiement par vues qualifiées (+1 min)',
       currentValue:
@@ -181,11 +179,7 @@ export function CreatorTiersSection({
                         : 'text-neutral-600'
                   }`}
                 >
-                  {tier.unlocked
-                    ? 'Atteint'
-                    : lockedByCountry
-                      ? '15 pays'
-                      : `${pct} %`}
+                  {tier.unlocked ? 'Atteint' : `${pct} %`}
                 </span>
               </div>
 

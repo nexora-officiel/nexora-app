@@ -11,9 +11,7 @@ import { WebSocket, WebSocketServer } from 'ws';
 import { GoogleGenAI } from '@google/genai';
 import { DEFAULT_OWNER_LEDGER } from './src/data/ownerDefaults.ts';
 import {
-  MONETIZATION_COUNTRY_CODES,
   WORLD_COUNTRY_META_MAP,
-  isMonetizationEligibleCountry,
   isValidWorldCountryCode,
 } from './src/data/worldCountries.ts';
 import { LIVE_GIFT_HOST_SHARE, findLiveGiftById } from './src/data/liveGifts.ts';
@@ -60,13 +58,19 @@ const NOTIFICATIONS_FILE_PATH = path.resolve(DATA_DIR, '.nexora-notifications.js
 const PAYMENT_ORDERS_PATH = path.resolve(DATA_DIR, '.nexora-payment-orders.json');
 const REPORTS_FILE_PATH = path.resolve(DATA_DIR, '.nexora-reports.json');
 const PLATFORM_RULES_PATH = path.resolve(DATA_DIR, '.nexora-platform-rules.json');
+const SOUNDS_FILE_PATH = path.resolve(DATA_DIR, '.nexora-sounds.json');
+const PLAYLISTS_FILE_PATH = path.resolve(DATA_DIR, '.nexora-playlists.json');
+const COINS_FILE_PATH = path.resolve(DATA_DIR, '.nexora-coins.json');
+const SHOP_FILE_PATH = path.resolve(DATA_DIR, '.nexora-shop.json');
+const VIDEO_PAYOUTS_FILE_PATH = path.resolve(DATA_DIR, '.nexora-video-payouts.json');
 const UPLOADS_DIR = path.resolve(DATA_DIR, '.nexora-uploads');
-const MEDIA_BUCKETS = new Set(['videos', 'thumbnails', 'avatars']);
+const MEDIA_BUCKETS = new Set(['videos', 'thumbnails', 'avatars', 'sounds']);
 const VIDEOS_BUCKET_DIR = path.resolve(UPLOADS_DIR, 'videos');
 const THUMBNAILS_BUCKET_DIR = path.resolve(UPLOADS_DIR, 'thumbnails');
 const AVATARS_BUCKET_DIR = path.resolve(UPLOADS_DIR, 'avatars');
+const SOUNDS_BUCKET_DIR = path.resolve(UPLOADS_DIR, 'sounds');
 
-for (const dir of [UPLOADS_DIR, VIDEOS_BUCKET_DIR, THUMBNAILS_BUCKET_DIR, AVATARS_BUCKET_DIR]) {
+for (const dir of [UPLOADS_DIR, VIDEOS_BUCKET_DIR, THUMBNAILS_BUCKET_DIR, AVATARS_BUCKET_DIR, SOUNDS_BUCKET_DIR]) {
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -139,6 +143,8 @@ interface StoredUserAccount {
   monetizationNotifyEnabled?: boolean;
   monetizationEnabled?: boolean;
   isSuspended?: boolean;
+  isAdmin?: boolean;
+  settings?: Record<string, unknown>;
   authProvider?: 'local' | 'google';
   googleSub?: string;
   passwordSalt?: string;
@@ -156,6 +162,9 @@ interface StoredConversation {
     text: string;
     time: string;
     createdAt: number;
+    replyToId?: string;
+    replyToText?: string;
+    reactions?: Record<string, string[]>;
   }>;
   lastMessage: string;
   updatedAt: number;
@@ -192,6 +201,10 @@ interface InteractionsStore {
   userUnfollows?: Record<string, string[]>;
   userFriends?: Record<string, string[]>;
   viewedBy?: Record<string, string[]>;
+  pinnedByUser?: Record<string, string[]>;
+  pinnedCommentByVideo?: Record<string, string>;
+  pollVotesByVideo?: Record<string, Record<string, number>>;
+  notInterestedBy?: Record<string, string[]>;
 }
 
 interface LivePollInternal extends Omit<LivePollState, 'userChoiceId'> {
@@ -298,6 +311,8 @@ let cachedInteractions: InteractionsStore = loadJsonFromDisk(
     userUnfollows: {},
     userFriends: {},
     viewedBy: {},
+    pinnedByUser: {},
+    notInterestedBy: {},
   }
 );
 if (!cachedInteractions.viewedBy) cachedInteractions.viewedBy = {};
@@ -306,6 +321,8 @@ if (!cachedInteractions.commentLikesBy) cachedInteractions.commentLikesBy = {};
 if (!cachedInteractions.userFollows) cachedInteractions.userFollows = {};
 if (!cachedInteractions.userUnfollows) cachedInteractions.userUnfollows = {};
 if (!cachedInteractions.userFriends) cachedInteractions.userFriends = {};
+if (!cachedInteractions.pinnedByUser) cachedInteractions.pinnedByUser = {};
+if (!cachedInteractions.notInterestedBy) cachedInteractions.notInterestedBy = {};
 
 interface StoredContentReport {
   id: string;
@@ -331,7 +348,14 @@ interface StoredPlatformRules {
   maxUploadMb: number;
   monetizationMinFollowers: number;
   monetizationMinViews: number;
+  minFollowersForLive: number;
   creatorRevenueSharePct: number;
+  minVideoDurationForPayoutSec: number;
+  rpmUsdPer1000QualifiedViews: number;
+  qualifiedViewRatio: number;
+  minWithdrawUsd: number;
+  payoutDayOfMonth: number;
+  autoPayoutEnabled: boolean;
   updatedAt: number;
 }
 
@@ -343,9 +367,16 @@ const DEFAULT_PLATFORM_RULES: StoredPlatformRules = {
   autoHideReportThreshold: 5,
   maxVideoDurationSec: 180,
   maxUploadMb: 50,
-  monetizationMinFollowers: 1000,
-  monetizationMinViews: 10000,
+  monetizationMinFollowers: 10000,
+  monetizationMinViews: 100000,
+  minFollowersForLive: 1000,
   creatorRevenueSharePct: 60,
+  minVideoDurationForPayoutSec: 60,
+  rpmUsdPer1000QualifiedViews: 0.85,
+  qualifiedViewRatio: 0.68,
+  minWithdrawUsd: 10,
+  payoutDayOfMonth: 15,
+  autoPayoutEnabled: true,
   updatedAt: Date.now(),
 };
 
@@ -365,6 +396,246 @@ function saveReportsToDisk(next: StoredContentReport[]): void {
 function savePlatformRulesToDisk(next: StoredPlatformRules): void {
   cachedPlatformRules = next;
   saveJsonToDisk(PLATFORM_RULES_PATH, cachedPlatformRules);
+}
+
+interface VideoPayoutRecord {
+  videoId: string;
+  creatorHandle: string;
+  lastCreditedQualifiedViews: number;
+  totalEarnedUsd: number;
+  lastCreditedAt: number;
+}
+
+let cachedVideoPayouts: Record<string, VideoPayoutRecord> = loadJsonFromDisk<
+  Record<string, VideoPayoutRecord>
+>(VIDEO_PAYOUTS_FILE_PATH, {});
+
+function saveVideoPayoutsToDisk(next: Record<string, VideoPayoutRecord>): void {
+  cachedVideoPayouts = next;
+  saveJsonToDisk(VIDEO_PAYOUTS_FILE_PATH, next);
+}
+
+function csvSafeCell(value: unknown): string {
+  let str = String(value ?? '').replace(/\r?\n/g, ' ').trim();
+  if (/^[=+\-@\t\r]/.test(str)) {
+    str = `'${str}`;
+  }
+  return `"${str.replace(/"/g, '""')}"`;
+}
+
+function getCreatorRealFollowers(handle: string): number {
+  const target = handle.toLowerCase();
+  const followerSet = new Set<string>();
+  const map = cachedInteractions.userFollows || {};
+  for (const [actor, followedList] of Object.entries(map)) {
+    if (Array.isArray(followedList) && followedList.includes(target)) {
+      followerSet.add(actor);
+    }
+  }
+  return followerSet.size;
+}
+
+function getCreatorTotalViews(handle: string): number {
+  const target = handle.toLowerCase();
+  return cachedFeed
+    .filter((v) => v.authorHandle.toLowerCase() === target)
+    .reduce((sum, v) => sum + Math.max(0, v.viewsCount || 0), 0);
+}
+
+function evaluateCreatorEligibility(handle: string, isOwnerFlag?: boolean) {
+  const followers = getCreatorRealFollowers(handle);
+  const views = getCreatorTotalViews(handle);
+  const minFollowers = cachedPlatformRules.monetizationMinFollowers ?? 10000;
+  const minViews = cachedPlatformRules.monetizationMinViews ?? 100000;
+  const minDurationSec = cachedPlatformRules.minVideoDurationForPayoutSec ?? 60;
+  const isOwnerAccount =
+    Boolean(isOwnerFlag) ||
+    handle.toLowerCase() === '@nexora' ||
+    Boolean(
+      cachedUsers.ownerAccount &&
+        cachedUsers.ownerAccount.displayName.toLowerCase() === handle.replace(/^@/, '').toLowerCase()
+    );
+  const followersMet = isOwnerAccount || followers >= minFollowers;
+  const viewsMet = isOwnerAccount || views >= minViews;
+  const eligible = Boolean(
+    cachedPlatformRules.autoPayoutEnabled &&
+      !isCreatorSuspended(handle) &&
+      (isOwnerAccount || (followersMet && viewsMet))
+  );
+  return {
+    eligible,
+    isOwner: Boolean(isOwnerAccount),
+    followers,
+    minFollowers,
+    followersMet,
+    views,
+    minViews,
+    viewsMet,
+    minDurationSec,
+    rpmUsd: cachedPlatformRules.rpmUsdPer1000QualifiedViews ?? 0.85,
+    qualifiedViewRatio: cachedPlatformRules.qualifiedViewRatio ?? 0.68,
+    minWithdrawUsd: cachedPlatformRules.minWithdrawUsd ?? 10,
+    payoutDayOfMonth: cachedPlatformRules.payoutDayOfMonth ?? 15,
+    autoPayoutEnabled: Boolean(cachedPlatformRules.autoPayoutEnabled),
+  };
+}
+
+function syncAutoPayoutForVideo(video: VideoPost): {
+  creditedUsd: number;
+  qualifiedViews: number;
+  totalEarnedUsd: number;
+  status: 'eligible' | 'pending_60s' | 'pending_threshold' | 'paused';
+} {
+  const minDuration = cachedPlatformRules.minVideoDurationForPayoutSec ?? 60;
+  const ratio = Math.min(1, Math.max(0.1, cachedPlatformRules.qualifiedViewRatio ?? 0.68));
+  const rpm = Math.max(0, cachedPlatformRules.rpmUsdPer1000QualifiedViews ?? 0.85);
+  const qualifiedViews = Math.floor(Math.max(0, video.viewsCount || 0) * ratio);
+  const existing = cachedVideoPayouts[video.id] || {
+    videoId: video.id,
+    creatorHandle: video.authorHandle,
+    lastCreditedQualifiedViews: 0,
+    totalEarnedUsd: 0,
+    lastCreditedAt: 0,
+  };
+
+  if (!cachedPlatformRules.autoPayoutEnabled) {
+    return {
+      creditedUsd: 0,
+      qualifiedViews,
+      totalEarnedUsd: existing.totalEarnedUsd,
+      status: 'paused',
+    };
+  }
+  if ((video.durationSec || 0) < minDuration) {
+    return {
+      creditedUsd: 0,
+      qualifiedViews,
+      totalEarnedUsd: existing.totalEarnedUsd,
+      status: 'pending_60s',
+    };
+  }
+
+  const elig = evaluateCreatorEligibility(video.authorHandle, video.isOwner);
+  if (!elig.eligible) {
+    return {
+      creditedUsd: 0,
+      qualifiedViews,
+      totalEarnedUsd: existing.totalEarnedUsd,
+      status: 'pending_threshold',
+    };
+  }
+
+  const deltaQualified = Math.max(0, qualifiedViews - existing.lastCreditedQualifiedViews);
+  if (deltaQualified <= 0 || rpm <= 0) {
+    return {
+      creditedUsd: 0,
+      qualifiedViews,
+      totalEarnedUsd: existing.totalEarnedUsd,
+      status: 'eligible',
+    };
+  }
+
+  const rawDeltaUsd = (deltaQualified / 1000) * rpm;
+  const deltaUsd = Math.round(rawDeltaUsd * 10000) / 10000;
+  if (deltaUsd <= 0) {
+    return {
+      creditedUsd: 0,
+      qualifiedViews,
+      totalEarnedUsd: existing.totalEarnedUsd,
+      status: 'eligible',
+    };
+  }
+
+  const updatedRecord: VideoPayoutRecord = {
+    videoId: video.id,
+    creatorHandle: video.authorHandle,
+    lastCreditedQualifiedViews: qualifiedViews,
+    totalEarnedUsd: Math.round((existing.totalEarnedUsd + deltaUsd) * 10000) / 10000,
+    lastCreditedAt: Date.now(),
+  };
+  cachedVideoPayouts[video.id] = updatedRecord;
+  saveVideoPayoutsToDisk(cachedVideoPayouts);
+
+  const normalizedHandle = normalizeCreatorHandle(video.authorHandle);
+  const currentLedger = getCreatorLedgerReadOnly(
+    normalizedHandle,
+    video.authorName || normalizedHandle,
+    video.countryCode || 'CI'
+  );
+  const shortTitle = (video.title || video.description || 'Vidéo').slice(0, 40);
+  const rowId = `auto-${video.id}`;
+  const existingRowIdx = currentLedger.history.findIndex((h) => h.id === rowId);
+  const newRow = {
+    id: rowId,
+    date: formatNowFr(),
+    sourceLabel: `Paiement auto · ${shortTitle} (${qualifiedViews} vues qual.)`,
+    amountUsd: Math.round(updatedRecord.totalEarnedUsd * 100) / 100,
+    paymentMethodName: 'Paiement automatique',
+    kind: 'earning' as const,
+    status: 'Confirmé' as const,
+  };
+  const nextHistory =
+    existingRowIdx >= 0
+      ? currentLedger.history.map((h, i) => (i === existingRowIdx ? newRow : h))
+      : [newRow, ...currentLedger.history].slice(0, 150);
+
+  const nextLedger: CreatorEarningsState = {
+    ...currentLedger,
+    balanceUsd: Math.round((currentLedger.balanceUsd + deltaUsd) * 10000) / 10000,
+    videoRewardsUsd: Math.round((currentLedger.videoRewardsUsd + deltaUsd) * 10000) / 10000,
+    history: nextHistory,
+  };
+  cachedCreatorLedgers[normalizedHandle] = nextLedger;
+  saveCreatorLedgersToDisk(cachedCreatorLedgers);
+
+  return {
+    creditedUsd: deltaUsd,
+    qualifiedViews,
+    totalEarnedUsd: updatedRecord.totalEarnedUsd,
+    status: 'eligible',
+  };
+}
+
+function buildVideoPayoutRowsForHandle(handle?: string) {
+  const minDuration = cachedPlatformRules.minVideoDurationForPayoutSec ?? 60;
+  const ratio = Math.min(1, Math.max(0.1, cachedPlatformRules.qualifiedViewRatio ?? 0.68));
+  const rpm = Math.max(0, cachedPlatformRules.rpmUsdPer1000QualifiedViews ?? 0.85);
+  const list = handle
+    ? cachedFeed.filter((v) => v.authorHandle.toLowerCase() === handle.toLowerCase())
+    : cachedFeed;
+
+  return list.map((v) => {
+    const rec = cachedVideoPayouts[v.id];
+    const qualifiedViews = Math.floor(Math.max(0, v.viewsCount || 0) * ratio);
+    const elig = evaluateCreatorEligibility(v.authorHandle, v.isOwner);
+    let status: 'eligible' | 'pending_60s' | 'pending_threshold' | 'paused' = 'eligible';
+    if (!cachedPlatformRules.autoPayoutEnabled) {
+      status = 'paused';
+    } else if ((v.durationSec || 0) < minDuration) {
+      status = 'pending_60s';
+    } else if (!elig.eligible) {
+      status = 'pending_threshold';
+    }
+    const estimatedUsd =
+      status === 'eligible' ? Math.round(((qualifiedViews / 1000) * rpm) * 10000) / 10000 : 0;
+    const earnedUsd = rec ? rec.totalEarnedUsd : 0;
+    return {
+      videoId: v.id,
+      creatorHandle: v.authorHandle,
+      creatorName: v.authorName,
+      title: (v.title || v.description || 'Vidéo NEXORA').slice(0, 80),
+      thumbnailUrl: v.thumbnailUrl || v.imageUrl,
+      durationSec: v.durationSec || 0,
+      viewsCount: v.viewsCount || 0,
+      qualifiedViews,
+      rpmUsd: rpm,
+      earnedUsd: Math.round(earnedUsd * 100) / 100,
+      estimatedUsd: Math.round(estimatedUsd * 100) / 100,
+      lastCreditedAt: rec?.lastCreditedAt || null,
+      status,
+      downloadUrl: `/api/feed/${encodeURIComponent(v.id)}/download`,
+    };
+  });
 }
 
 function isCreatorSuspended(handle?: string): boolean {
@@ -928,6 +1199,7 @@ function projectVideoForActor(video: VideoPost, actorKey: string): VideoPost {
   const followedList = cachedInteractions.followedBy[video.id] || [];
   const repostedList = cachedInteractions.repostedBy?.[video.id] || [];
   const authorLower = video.authorHandle.toLowerCase();
+  const isSelfAuthor = authorLower === actorKey;
   const userFollows = cachedInteractions.userFollows?.[actorKey] || [];
   const userUnfollows = cachedInteractions.userUnfollows?.[actorKey] || [];
   const userFriends = cachedInteractions.userFriends?.[actorKey] || [];
@@ -938,16 +1210,62 @@ function projectVideoForActor(video: VideoPost, actorKey: string): VideoPost {
       userFollows.includes(authorLower) ||
       video.isFollowed;
   const isFriendPost = userFriends.includes(authorLower) || Boolean(video.isFriendPost);
-  return {
+  const pinnedList = cachedInteractions.pinnedByUser?.[authorLower] || [];
+  const isPinned = pinnedList.includes(video.id);
+  const pinnedCommentId = cachedInteractions.pinnedCommentByVideo?.[video.id];
+  const projectedComments = (video.comments || []).map((c) => {
+    const cLikes = cachedInteractions.commentLikesBy?.[`${video.id}:${c.id}`] || [];
+    return {
+      ...c,
+      isLiked: cLikes.includes(actorKey),
+      isPinned: Boolean(pinnedCommentId && c.id === pinnedCommentId),
+    };
+  });
+  let projectedPoll = video.poll;
+  if (video.poll && Array.isArray(video.poll.options) && video.poll.options.length >= 2) {
+    const voteMap = cachedInteractions.pollVotesByVideo?.[video.id] || {};
+    const counts = video.poll.options.map(() => 0);
+    for (const idx of Object.values(voteMap)) {
+      if (typeof idx === 'number' && idx >= 0 && idx < counts.length) {
+        counts[idx] += 1;
+      }
+    }
+    const myVote = Object.prototype.hasOwnProperty.call(voteMap, actorKey)
+      ? voteMap[actorKey]
+      : null;
+    projectedPoll = {
+      ...video.poll,
+      votes: counts,
+      myVoteIndex: myVote,
+    };
+  }
+  const baseProjected: VideoPost = {
     ...video,
     authorVerified: video.isOwner ? true : video.authorVerified,
     authorIsPro: video.isOwner ? true : video.authorIsPro,
     isLiked: likedList.includes(actorKey),
     isBookmarked: bookmarkedList.includes(actorKey),
     isReposted: repostedList.includes(actorKey),
+    isPinned,
     repostCount: video.repostCount ?? 0,
     isFollowed,
     isFriendPost,
+    poll: projectedPoll,
+    comments: projectedComments,
+  };
+  if (isSelfAuthor) {
+    return baseProjected;
+  }
+  const {
+    isHiddenByAdmin: _hidden,
+    isSponsored: _sponsored,
+    externalLink: _extLink,
+    coverLabel: _cover,
+    ...publicFields
+  } = baseProjected;
+  return {
+    ...publicFields,
+    visibility: video.visibility === 'friends' ? 'friends' : 'everyone',
   };
 }
 
@@ -1048,8 +1366,11 @@ function buildCreatorDirectory(
 
   const map = new Map<string, CreatorDirectoryItem>();
 
-  // 1. Active feed authors
+  // 1. Active public feed authors (never derive directory info from private/hidden posts)
   for (const vid of cachedFeed) {
+    if (vid.visibility === 'private' || vid.visibility === 'friends' || vid.isHiddenByAdmin) {
+      continue;
+    }
     const hLower = vid.authorHandle.toLowerCase();
     if (hLower === selfLower) continue;
     const defaultFollowed = vid.isFollowed && !unfollowsSet.has(hLower);
@@ -1315,6 +1636,7 @@ function getBucketDir(bucket?: string): string {
   if (bucket === 'videos') return VIDEOS_BUCKET_DIR;
   if (bucket === 'thumbnails') return THUMBNAILS_BUCKET_DIR;
   if (bucket === 'avatars') return AVATARS_BUCKET_DIR;
+  if (bucket === 'sounds') return SOUNDS_BUCKET_DIR;
   return UPLOADS_DIR;
 }
 
@@ -1403,19 +1725,19 @@ function getMediaVariantPaths(filename: string, bucket?: string) {
 async function compressLargeVideoIfNeeded(originalPath: string, filename: string, bucket?: string): Promise<void> {
   try {
     const stat = fs.statSync(originalPath);
-    // Preserve original quality for normal uploads (<= 15 MB); gently optimize huge files without ever cropping
-    if (stat.size <= 15 * 1024 * 1024) return;
+    // Automatically compress videos > 4 MB to fast, mobile-friendly max 720x1280 without cropping
+    if (stat.size <= 4 * 1024 * 1024) return;
     const dir = getBucketDir(bucket);
     const tmpCompressed = path.resolve(dir, `${filename}.opt.mp4`);
     const ok = await runFfmpeg(
       [
         '-y', '-i', originalPath,
         '-map', '0:v:0', '-map', '0:a:0?',
-        '-vf', "scale='min(1080,iw)':-2",
-        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22',
-        '-maxrate', '4000k', '-bufsize', '8000k',
+        '-vf', "scale='min(720,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2",
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24',
+        '-maxrate', '1600k', '-bufsize', '3200k',
         '-pix_fmt', 'yuv420p', '-movflags', '+faststart',
-        '-c:a', 'aac', '-b:a', '128k',
+        '-c:a', 'aac', '-b:a', '96k',
         tmpCompressed,
       ],
       180_000
@@ -1750,6 +2072,9 @@ function projectThreadsForUser(selfHandle: string): MessageThread[] {
           sender: m.senderHandle === selfLower ? ('me' as const) : ('them' as const),
           text: m.text,
           time: m.time,
+          ...(m.replyToId ? { replyToId: m.replyToId } : {}),
+          ...(m.replyToText ? { replyToText: m.replyToText } : {}),
+          ...(m.reactions ? { reactions: m.reactions } : {}),
         })),
       };
     });
@@ -2520,6 +2845,12 @@ async function createServer() {
       png: 'image/png',
       webp: 'image/webp',
       gif: 'image/gif',
+      mp3: 'audio/mpeg',
+      m4a: 'audio/mp4',
+      aac: 'audio/aac',
+      wav: 'audio/wav',
+      ogg: 'audio/ogg',
+      opus: 'audio/opus',
     };
     const contentType = mimeMap[serveExt] || 'application/octet-stream';
     let stat: fs.Stats;
@@ -3619,6 +3950,183 @@ async function createServer() {
     return res.json({ ok: true });
   });
 
+  // Sync user settings across devices (persisted on disk per account)
+  app.get('/api/auth/settings', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Authentification requise.' });
+    }
+    syncUsersFromDisk();
+    if (authUser.role === 'owner') {
+      const ownerSettings = (cachedUsers.ownerAccount as unknown as { settings?: Record<string, unknown> })?.settings;
+      return res.json({ settings: ownerSettings || null });
+    }
+    const found = Object.values(cachedUsers.creators).find(
+      (c) => c.handle.toLowerCase() === authUser.handle.toLowerCase()
+    );
+    return res.json({ settings: found?.settings || null });
+  });
+
+  app.put('/api/auth/settings', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Authentification requise.' });
+    }
+    if (!req.body || typeof req.body !== 'object') {
+      return res.status(400).json({ error: 'Paramètres invalides.' });
+    }
+    const incoming = (req.body.settings && typeof req.body.settings === 'object'
+      ? req.body.settings
+      : req.body) as Record<string, unknown>;
+    syncUsersFromDisk();
+    if (authUser.role === 'owner' && cachedUsers.ownerAccount) {
+      (cachedUsers.ownerAccount as unknown as { settings?: Record<string, unknown> }).settings = incoming;
+      saveUsersToDisk(cachedUsers);
+      return res.json({ ok: true, settings: incoming });
+    }
+    const entry = Object.entries(cachedUsers.creators).find(
+      ([, c]) => c.handle.toLowerCase() === authUser.handle.toLowerCase()
+    );
+    if (!entry) {
+      return res.status(404).json({ error: 'Compte introuvable.' });
+    }
+    const [key, acct] = entry;
+    cachedUsers.creators[key] = { ...acct, settings: incoming };
+    saveUsersToDisk(cachedUsers);
+    return res.json({ ok: true, settings: incoming });
+  });
+
+  // Permanent self-service account deletion (creator accounts only; owner account protected)
+  app.delete('/api/auth/account', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Authentification requise.' });
+    }
+    if (authUser.role === 'owner' || authUser.handle.toLowerCase() === '@nexora') {
+      return res.status(403).json({
+        error: 'Le compte propriétaire principal ne peut pas être supprimé.',
+      });
+    }
+    syncUsersFromDisk();
+    const selfLower = authUser.handle.toLowerCase();
+    const entry = Object.entries(cachedUsers.creators).find(
+      ([, c]) => c.handle.toLowerCase() === selfLower
+    );
+    if (!entry) {
+      clearSessionCookie(req, res);
+      return res.status(404).json({ error: 'Compte introuvable.' });
+    }
+    const [key] = entry;
+    delete cachedUsers.creators[key];
+    saveUsersToDisk(cachedUsers);
+
+    // Delete user's own videos and clean up unreferenced uploads
+    const keptFeed = cachedFeed.filter((v) => v.authorHandle.toLowerCase() !== selfLower);
+    if (keptFeed.length !== cachedFeed.length) {
+      const removed = cachedFeed.filter((v) => v.authorHandle.toLowerCase() === selfLower);
+      for (const vid of removed) {
+        if (vid.videoUrl) removeUploadedMediaFile(vid.videoUrl);
+        if (vid.imageUrl) removeUploadedMediaFile(vid.imageUrl);
+      }
+      saveFeedToDisk(keptFeed);
+    }
+
+    // Delete user's own stories
+    const keptStories = cachedStories.filter((s) => s.authorHandle.toLowerCase() !== selfLower);
+    if (keptStories.length !== cachedStories.length) {
+      saveStoriesToDisk(keptStories);
+    }
+
+    // Delete user's direct message threads
+    const keptConvs = cachedConversations.filter(
+      (c) => !c.participants.includes(selfLower)
+    );
+    if (keptConvs.length !== cachedConversations.length) {
+      saveConversationsToDisk(keptConvs);
+    }
+
+    clearSessionCookie(req, res);
+    return res.json({ ok: true });
+  });
+
+  // Real multi-category global search (Comptes, Vidéos, Hashtags, Sons, Tendances)
+  app.get('/api/search', (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const authUser = getAuthUser(req);
+    const selfHandle = authUser ? authUser.handle.toLowerCase() : '';
+    const publicVideos = cachedFeed.filter(
+      (v) =>
+        (!v.visibility || v.visibility === 'everyone') &&
+        !v.isHiddenByAdmin &&
+        Boolean(v.videoUrl || v.imageUrl)
+    );
+
+    const accountsAll = buildCreatorDirectory(selfHandle).people;
+    const accounts = q
+      ? accountsAll.filter(
+          (a) =>
+            a.handle.toLowerCase().includes(q) ||
+            a.displayName.toLowerCase().includes(q) ||
+            (a.bio || '').toLowerCase().includes(q)
+        )
+      : accountsAll.slice(0, 12);
+
+    const videos = (q
+      ? publicVideos.filter(
+          (v) =>
+            (v.title || '').toLowerCase().includes(q) ||
+            (v.description || '').toLowerCase().includes(q) ||
+            v.authorHandle.toLowerCase().includes(q) ||
+            v.authorName.toLowerCase().includes(q) ||
+            (v.musicTitle || '').toLowerCase().includes(q) ||
+            (v.hashtags || []).some((h) => h.toLowerCase().includes(q))
+        )
+      : [...publicVideos].sort((a, b) => (b.viewsCount || 0) - (a.viewsCount || 0))
+    )
+      .slice(0, 30)
+      .map((v) => projectVideoForActor(v, authUser?.handle || ''));
+
+    const hashtagCounts = new Map<string, { tag: string; videosCount: number; viewsCount: number }>();
+    const soundCounts = new Map<string, { title: string; videosCount: number; sampleThumb?: string; sampleVideoId: string }>();
+    for (const v of publicVideos) {
+      for (const rawTag of v.hashtags || []) {
+        const tag = rawTag.startsWith('#') ? rawTag : `#${rawTag}`;
+        const key = tag.toLowerCase();
+        const prev = hashtagCounts.get(key) || { tag, videosCount: 0, viewsCount: 0 };
+        hashtagCounts.set(key, {
+          tag: prev.tag,
+          videosCount: prev.videosCount + 1,
+          viewsCount: prev.viewsCount + (v.viewsCount || 0),
+        });
+      }
+      const soundTitle = (v.musicTitle || '').trim();
+      if (soundTitle) {
+        const key = soundTitle.toLowerCase();
+        const prev = soundCounts.get(key);
+        soundCounts.set(key, {
+          title: soundTitle,
+          videosCount: (prev?.videosCount || 0) + 1,
+          sampleThumb: prev?.sampleThumb || v.thumbnailUrl || v.imageUrl,
+          sampleVideoId: prev?.sampleVideoId || v.id,
+        });
+      }
+    }
+
+    const hashtags = Array.from(hashtagCounts.values())
+      .filter((h) => !q || h.tag.toLowerCase().includes(q))
+      .sort((a, b) => b.viewsCount - a.viewsCount || b.videosCount - a.videosCount)
+      .slice(0, 20);
+
+    const sounds = Array.from(soundCounts.values())
+      .filter((s) => !q || s.title.toLowerCase().includes(q))
+      .sort((a, b) => b.videosCount - a.videosCount)
+      .slice(0, 20);
+
+    const trends = hashtags.slice(0, 10);
+
+    return res.json({ accounts, videos, hashtags, sounds, trends });
+  });
+
   // Update creator / owner profile metadata (displayName, bio, avatarUrl, professional & certification)
   app.patch('/api/auth/profile', (req, res) => {
     const rawAuthUser = getAuthUser(req);
@@ -3839,9 +4347,16 @@ async function createServer() {
     const actorKey = getActorKey(req, authUser);
     const sortMode = typeof req.query.sort === 'string' ? req.query.sort : '';
     const nowMs = Date.now();
-    const visible = cachedFeed.filter((v) =>
-      canActorAccessVideo(v, actorKey, authUser)
-    );
+    const notInterestedSet = new Set(cachedInteractions.notInterestedBy?.[actorKey] || []);
+    const visible = cachedFeed.filter((v) => {
+      if (!canActorAccessVideo(v, actorKey, authUser)) return false;
+      const isSelf = v.authorHandle.toLowerCase() === actorKey;
+      // Hide videos marked "Pas intéressé" by this user (never hide own videos)
+      if (!isSelf && notInterestedSet.has(v.id)) return false;
+      // Non-authors only ever see real media video/photo posts, never text-only/SVG cards
+      if (!isSelf && !v.videoUrl && !v.imageUrl) return false;
+      return true;
+    });
     if (sortMode !== 'latest') {
       const affinity = buildActorAffinity(actorKey);
       visible.sort(
@@ -3859,7 +4374,7 @@ async function createServer() {
     const payload = sliced.map((v) => projectVideoForActor(v, actorKey));
     const feedHash = crypto
       .createHash('sha1')
-      .update(`${actorKey}:${sortMode}:${offset}:${limit}:${payload.map((v) => `${v.id}:${v.likesCount}:${v.commentsCount}:${v.viewsCount}:${v.bookmarksCount}:${v.isLiked}:${v.isBookmarked}:${v.isFollowed}`).join('|')}`)
+      .update(`${actorKey}:${sortMode}:${offset}:${limit}:${payload.map((v) => `${v.id}:${v.likesCount}:${v.commentsCount}:${v.viewsCount}:${v.bookmarksCount}:${v.isLiked}:${v.isBookmarked}:${v.isFollowed}:${v.isPinned ? 1 : 0}`).join('|')}`)
       .digest('hex')
       .slice(0, 16);
     const etag = `W/"feed-${feedHash}"`;
@@ -3907,8 +4422,8 @@ async function createServer() {
       rawVis === 'friends' || rawVis === 'private' ? rawVis : 'everyone';
     const rawSpeed = Number(body.playbackSpeed);
     const playbackSpeed =
-      Number.isFinite(rawSpeed) && rawSpeed >= 0.5 && rawSpeed <= 2
-        ? rawSpeed
+      Number.isFinite(rawSpeed) && rawSpeed >= 0.3 && rawSpeed <= 3
+        ? Math.round(rawSpeed * 10) / 10
         : undefined;
     const cleanTitle =
       typeof body.title === 'string' && body.title.trim()
@@ -3986,7 +4501,29 @@ async function createServer() {
       musicTitle:
         typeof body.musicTitle === 'string' && body.musicTitle.trim()
           ? body.musicTitle.trim().slice(0, 140)
-          : 'Son original · NEXORA',
+          : 'Son original',
+      soundId:
+        typeof body.soundId === 'string' && body.soundId.trim()
+          ? body.soundId.trim().slice(0, 64)
+          : undefined,
+      soundUrl:
+        typeof body.soundUrl === 'string' &&
+        (body.soundUrl.startsWith('/api/media/sounds/') ||
+          body.soundUrl.startsWith('/api/sounds/from-video/'))
+          ? body.soundUrl.trim().slice(0, 240)
+          : undefined,
+      originalVolume:
+        typeof body.originalVolume === 'number' && Number.isFinite(body.originalVolume)
+          ? Math.max(0, Math.min(1.5, body.originalVolume))
+          : undefined,
+      musicVolume:
+        typeof body.musicVolume === 'number' && Number.isFinite(body.musicVolume)
+          ? Math.max(0, Math.min(1.5, body.musicVolume))
+          : undefined,
+      voiceoverVolume:
+        typeof body.voiceoverVolume === 'number' && Number.isFinite(body.voiceoverVolume)
+          ? Math.max(0, Math.min(1.5, body.voiceoverVolume))
+          : undefined,
       likesCount: 0,
       commentsCount: 0,
       bookmarksCount: 0,
@@ -4020,6 +4557,49 @@ async function createServer() {
           : undefined,
       externalLink: sanitizeExternalLink(body.externalLink),
       isSponsored: Boolean(body.isSponsored),
+      replyToComment:
+        body.replyToComment &&
+        typeof body.replyToComment === 'object' &&
+        typeof body.replyToComment.commentId === 'string' &&
+        typeof body.replyToComment.authorHandle === 'string' &&
+        typeof body.replyToComment.text === 'string' &&
+        body.replyToComment.text.trim()
+          ? {
+              commentId: body.replyToComment.commentId.trim().slice(0, 64),
+              authorHandle: body.replyToComment.authorHandle.trim().slice(0, 50),
+              text: body.replyToComment.text.trim().slice(0, 180),
+            }
+          : undefined,
+      autoCaptions:
+        typeof body.autoCaptions === 'string' && body.autoCaptions.trim()
+          ? body.autoCaptions.trim().slice(0, 500)
+          : undefined,
+      poll:
+        body.poll &&
+        typeof body.poll === 'object' &&
+        typeof body.poll.question === 'string' &&
+        body.poll.question.trim() &&
+        Array.isArray(body.poll.options)
+          ? (() => {
+              const opts = body.poll.options
+                .filter((o: unknown): o is string => typeof o === 'string' && o.trim().length > 0)
+                .map((o: string) => o.trim().slice(0, 60))
+                .slice(0, 4);
+              if (opts.length < 2) return undefined;
+              return {
+                question: body.poll.question.trim().slice(0, 120),
+                options: opts,
+                votes: opts.map(() => 0),
+              };
+            })()
+          : undefined,
+      questionSticker:
+        body.questionSticker &&
+        typeof body.questionSticker === 'object' &&
+        typeof body.questionSticker.prompt === 'string' &&
+        body.questionSticker.prompt.trim()
+          ? { prompt: body.questionSticker.prompt.trim().slice(0, 120) }
+          : undefined,
       comments: [],
       countryCode: authUser.countryCode,
     };
@@ -4539,6 +5119,66 @@ async function createServer() {
     return res.json(projectVideoForActor(updatedVideo!, actorKey));
   });
 
+  // Real TikTok Pin / Unpin comment (only video creator or owner)
+  app.post('/api/feed/:id/comment/:commentId/pin', (req, res) => {
+    const { id, commentId } = req.params;
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Connectez-vous pour épingler un commentaire.' });
+    }
+    const existing = cachedFeed.find((v) => v.id === id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Vidéo introuvable.' });
+    }
+    const actorLower = authUser.handle.toLowerCase();
+    if (existing.authorHandle.toLowerCase() !== actorLower && authUser.role !== 'owner') {
+      return res.status(403).json({ error: 'Seul le créateur peut épingler un commentaire.' });
+    }
+    const hasComment = (existing.comments || []).some((c) => c.id === commentId);
+    if (!hasComment) {
+      return res.status(404).json({ error: 'Commentaire introuvable.' });
+    }
+    if (!cachedInteractions.pinnedCommentByVideo) {
+      cachedInteractions.pinnedCommentByVideo = {};
+    }
+    const currentlyPinned = cachedInteractions.pinnedCommentByVideo[id];
+    if (currentlyPinned === commentId) {
+      delete cachedInteractions.pinnedCommentByVideo[id];
+    } else {
+      cachedInteractions.pinnedCommentByVideo[id] = commentId;
+    }
+    saveInteractionsToDisk(cachedInteractions);
+    return res.json({
+      ok: true,
+      pinnedCommentId: cachedInteractions.pinnedCommentByVideo[id] || null,
+      video: projectVideoForActor(existing, actorLower),
+    });
+  });
+
+  // Real interactive video Poll voting (persisted per actor)
+  app.post('/api/feed/:id/poll/vote', (req, res) => {
+    const { id } = req.params;
+    const authUser = getAuthUser(req);
+    const actorKey = getActorKey(req, authUser);
+    const existing = cachedFeed.find((v) => v.id === id);
+    if (!existing || !existing.poll || !Array.isArray(existing.poll.options)) {
+      return res.status(404).json({ error: 'Sondage introuvable.' });
+    }
+    const optionIndex = Number(req.body?.optionIndex);
+    if (!Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex >= existing.poll.options.length) {
+      return res.status(400).json({ error: 'Option de sondage invalide.' });
+    }
+    if (!cachedInteractions.pollVotesByVideo) {
+      cachedInteractions.pollVotesByVideo = {};
+    }
+    if (!cachedInteractions.pollVotesByVideo[id]) {
+      cachedInteractions.pollVotesByVideo[id] = {};
+    }
+    cachedInteractions.pollVotesByVideo[id][actorKey] = optionIndex;
+    saveInteractionsToDisk(cachedInteractions);
+    return res.json(projectVideoForActor(existing, actorKey));
+  });
+
   app.post('/api/feed/:id/repost', (req, res) => {
     const id = req.params.id;
     const authUser = getAuthUser(req);
@@ -4580,6 +5220,62 @@ async function createServer() {
     });
     saveFeedToDisk(nextFeed);
     return res.json(projectVideoForActor(updatedVideo!, actorKey));
+  });
+
+  // Real TikTok Pin / Unpin video (max 3 pinned videos per creator, persisted for ALL viewers)
+  app.post('/api/feed/:id/pin', (req, res) => {
+    const id = req.params.id;
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Connectez-vous pour épingler une vidéo.' });
+    }
+    const existing = cachedFeed.find((v) => v.id === id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Vidéo introuvable.' });
+    }
+    const ownerHandle = authUser.handle.toLowerCase();
+    if (existing.authorHandle.toLowerCase() !== ownerHandle && authUser.role !== 'owner') {
+      return res.status(403).json({ error: 'Seul le créateur peut épingler cette vidéo.' });
+    }
+    if (!cachedInteractions.pinnedByUser) cachedInteractions.pinnedByUser = {};
+    const targetAuthor = existing.authorHandle.toLowerCase();
+    const list = Array.isArray(cachedInteractions.pinnedByUser[targetAuthor])
+      ? [...cachedInteractions.pinnedByUser[targetAuthor]]
+      : [];
+    const wasPinned = list.includes(id);
+    const nextList = wasPinned
+      ? list.filter((pid) => pid !== id)
+      : [id, ...list].slice(0, 3);
+    cachedInteractions.pinnedByUser[targetAuthor] = nextList;
+    saveInteractionsToDisk(cachedInteractions);
+    return res.json({
+      ok: true,
+      pinned: !wasPinned,
+      pinnedVideoIds: nextList,
+      video: projectVideoForActor(existing, ownerHandle),
+    });
+  });
+
+  // Real TikTok "Pas intéressé" (Not Interested) persisted per actor
+  app.post('/api/feed/:id/not-interested', (req, res) => {
+    const id = req.params.id;
+    const authUser = getAuthUser(req);
+    const actorKey = getActorKey(req, authUser);
+    const existing = cachedFeed.find((v) => v.id === id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Vidéo introuvable.' });
+    }
+    if (!cachedInteractions.notInterestedBy) cachedInteractions.notInterestedBy = {};
+    const set = new Set(cachedInteractions.notInterestedBy[actorKey] || []);
+    const undo = req.body?.undo === true;
+    if (undo) {
+      set.delete(id);
+    } else {
+      set.add(id);
+    }
+    cachedInteractions.notInterestedBy[actorKey] = Array.from(set).slice(-300);
+    saveInteractionsToDisk(cachedInteractions);
+    return res.json({ ok: true, hidden: !undo });
   });
 
   app.post('/api/feed/:id/share', (req, res) => {
@@ -4646,6 +5342,11 @@ async function createServer() {
       return updatedVideo;
     });
     saveFeedToDisk(nextFeed);
+    try {
+      syncAutoPayoutForVideo(updatedVideo!);
+    } catch {
+      // Never block view counting on payout sync
+    }
     wsBroadcastAll({
       type: 'feed:counts',
       id,
@@ -4824,6 +5525,150 @@ async function createServer() {
     return res.json({ ok: true, deletedId: id });
   });
 
+  // Real story reaction / reply delivered to author's inbox conversation
+  app.post('/api/stories/:id/react', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Veuillez vous connecter pour réagir.' });
+    }
+    const emoji =
+      typeof req.body?.emoji === 'string' && req.body.emoji.trim()
+        ? req.body.emoji.trim().slice(0, 8)
+        : '❤️';
+    const story = cachedStories.find((s) => s.id === req.params.id && s.expiresAt > Date.now());
+    if (!story) {
+      return res.status(404).json({ error: 'Story introuvable ou expirée.' });
+    }
+    const selfLower = authUser.handle.toLowerCase();
+    const authorLower = story.authorHandle.toLowerCase();
+    if (selfLower !== authorLower) {
+      const now = Date.now();
+      const timeLabel = formatTimeShort();
+      const text = `A réagi ${emoji} à votre story`;
+      const existing = cachedConversations.find(
+        (c) => c.participants.includes(selfLower) && c.participants.includes(authorLower)
+      );
+      if (existing) {
+        const nextConvs = cachedConversations.map((c) =>
+          c.id === existing.id
+            ? {
+                ...c,
+                lastMessage: text,
+                updatedAt: now,
+                readAtBy: { ...c.readAtBy, [selfLower]: now },
+                messages: [
+                  ...c.messages,
+                  {
+                    id: `m-${crypto.randomUUID().slice(0, 10)}`,
+                    senderHandle: selfLower,
+                    text,
+                    time: timeLabel,
+                    createdAt: now,
+                  },
+                ],
+              }
+            : c
+        );
+        saveConversationsToDisk(nextConvs);
+      } else {
+        const conv: StoredConversation = {
+          id: `t-${crypto.randomUUID().slice(0, 10)}`,
+          participants: [selfLower, authorLower],
+          participantNames: {
+            [selfLower]: authUser.displayName,
+            [authorLower]: story.authorName,
+          },
+          lastMessage: text,
+          updatedAt: now,
+          readAtBy: { [selfLower]: now },
+          messages: [
+            {
+              id: `m-${crypto.randomUUID().slice(0, 10)}`,
+              senderHandle: selfLower,
+              text,
+              time: timeLabel,
+              createdAt: now,
+            },
+          ],
+        };
+        saveConversationsToDisk([conv, ...cachedConversations]);
+      }
+    }
+    return res.json({ ok: true, emoji });
+  });
+
+  app.post('/api/stories/:id/reply', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Veuillez vous connecter pour répondre.' });
+    }
+    const rawText = typeof req.body?.text === 'string' ? req.body.text.trim().slice(0, 400) : '';
+    if (!rawText) {
+      return res.status(400).json({ error: 'Réponse vide.' });
+    }
+    const story = cachedStories.find((s) => s.id === req.params.id && s.expiresAt > Date.now());
+    if (!story) {
+      return res.status(404).json({ error: 'Story introuvable ou expirée.' });
+    }
+    const selfLower = authUser.handle.toLowerCase();
+    const authorLower = story.authorHandle.toLowerCase();
+    if (selfLower === authorLower) {
+      return res.status(400).json({ error: 'Vous ne pouvez pas répondre à votre propre story.' });
+    }
+    const now = Date.now();
+    const timeLabel = formatTimeShort();
+    const text = `Réponse à votre story : ${rawText}`;
+    const existing = cachedConversations.find(
+      (c) => c.participants.includes(selfLower) && c.participants.includes(authorLower)
+    );
+    if (existing) {
+      const nextConvs = cachedConversations.map((c) =>
+        c.id === existing.id
+          ? {
+              ...c,
+              lastMessage: text,
+              updatedAt: now,
+              readAtBy: { ...c.readAtBy, [selfLower]: now },
+              messages: [
+                ...c.messages,
+                {
+                  id: `m-${crypto.randomUUID().slice(0, 10)}`,
+                  senderHandle: selfLower,
+                  text,
+                  time: timeLabel,
+                  createdAt: now,
+                },
+              ],
+            }
+          : c
+      );
+      saveConversationsToDisk(nextConvs);
+    } else {
+      const conv: StoredConversation = {
+        id: `t-${crypto.randomUUID().slice(0, 10)}`,
+        participants: [selfLower, authorLower],
+        participantNames: {
+          [selfLower]: authUser.displayName,
+          [authorLower]: story.authorName,
+        },
+        lastMessage: text,
+        updatedAt: now,
+        readAtBy: { [selfLower]: now },
+        messages: [
+          {
+            id: `m-${crypto.randomUUID().slice(0, 10)}`,
+            senderHandle: selfLower,
+            text,
+            time: timeLabel,
+            createdAt: now,
+          },
+        ],
+      };
+      saveConversationsToDisk([conv, ...cachedConversations]);
+    }
+    return res.json({ ok: true });
+  });
+
   // Persisted real Peer-to-Peer Messages endpoints
   app.get('/api/messages', (req, res) => {
     const authUser = getAuthUser(req);
@@ -4928,6 +5773,15 @@ async function createServer() {
       return res.status(403).json({ error: 'Accès refusé à cette conversation.' });
     }
 
+    const replyToId =
+      typeof req.body?.replyToId === 'string' && req.body.replyToId.trim()
+        ? req.body.replyToId.trim()
+        : undefined;
+    const replyToText =
+      typeof req.body?.replyToText === 'string' && req.body.replyToText.trim()
+        ? req.body.replyToText.trim().slice(0, 160)
+        : undefined;
+
     const now = Date.now();
     const timeLabel = formatTimeShort();
     const nextConvs = cachedConversations.map((c) => {
@@ -4949,8 +5803,51 @@ async function createServer() {
             text,
             time: timeLabel,
             createdAt: now,
+            ...(replyToId ? { replyToId } : {}),
+            ...(replyToText ? { replyToText } : {}),
           },
         ],
+      };
+    });
+    saveConversationsToDisk(nextConvs);
+    return res.json(projectThreadsForUser(authUser.handle));
+  });
+
+  app.post('/api/messages/:threadId/:msgId/react', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Authentification requise.' });
+    }
+    const { threadId, msgId } = req.params;
+    const emoji =
+      typeof req.body?.emoji === 'string' && req.body.emoji.trim()
+        ? req.body.emoji.trim().slice(0, 8)
+        : '❤️';
+    const selfLower = authUser.handle.toLowerCase();
+    const conv = cachedConversations.find((c) => c.id === threadId);
+    if (!conv) {
+      return res.status(404).json({ error: 'Conversation introuvable.' });
+    }
+    if (!conv.participants.includes(selfLower)) {
+      return res.status(403).json({ error: 'Accès refusé.' });
+    }
+    const nextConvs = cachedConversations.map((c) => {
+      if (c.id !== threadId) return c;
+      return {
+        ...c,
+        messages: c.messages.map((m) => {
+          if (m.id !== msgId) return m;
+          const prev = m.reactions ? { ...m.reactions } : {};
+          const list = Array.isArray(prev[emoji]) ? [...prev[emoji]] : [];
+          if (list.includes(selfLower)) {
+            const nextList = list.filter((h) => h !== selfLower);
+            if (nextList.length === 0) delete prev[emoji];
+            else prev[emoji] = nextList;
+          } else {
+            prev[emoji] = [...list, selfLower];
+          }
+          return { ...m, reactions: prev };
+        }),
       };
     });
     saveConversationsToDisk(nextConvs);
@@ -5529,20 +6426,7 @@ async function createServer() {
     const amountUsd = Number(req.body?.amountUsd);
     const sourceType = req.body?.sourceType === 'gift' ? 'gift' : 'video_reward';
 
-    // Strict 15-country monetization rule: video rewards are ONLY available in the 15 eligible countries.
-    // LIVE gifts ('gift') are available and pay creators in ALL countries worldwide.
-    if (
-      sourceType === 'video_reward' &&
-      authUser.role !== 'owner' &&
-      !isMonetizationEligibleCountry(authUser.countryCode)
-    ) {
-      return res.status(403).json({
-        error:
-          'La monétisation vidéo est uniquement disponible dans les 15 pays éligibles. Dans votre pays, seuls les cadeaux LIVE rémunèrent les créateurs.',
-        monetizationEligible: false,
-        eligibleCountryCodes: MONETIZATION_COUNTRY_CODES,
-      });
-    }
+    // All countries worldwide are open for both video rewards (+1 min) and LIVE gifts.
 
     const sourceLabel =
       typeof req.body?.sourceLabel === 'string' && req.body.sourceLabel.trim()
@@ -5590,6 +6474,233 @@ async function createServer() {
     cachedCreatorLedgers[updated.creatorHandle] = updated;
     saveCreatorLedgersToDisk(cachedCreatorLedgers);
     return res.json(updated);
+  });
+
+  // ── Creator automatic per-video payouts + rules + CSV download ──
+  app.get('/api/creator/video-payouts', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Authentification requise.' });
+    }
+    const eligibility = evaluateCreatorEligibility(
+      authUser.handle,
+      authUser.role === 'owner'
+    );
+    const videos = buildVideoPayoutRowsForHandle(authUser.handle);
+    const totalEarnedUsd = Math.round(videos.reduce((s, r) => s + r.earnedUsd, 0) * 100) / 100;
+    const totalQualifiedViews = videos.reduce((s, r) => s + r.qualifiedViews, 0);
+    const eligibleCount = videos.filter((r) => r.status === 'eligible').length;
+    return res.json({
+      rules: cachedPlatformRules,
+      eligibility,
+      summary: {
+        totalVideos: videos.length,
+        eligibleCount,
+        totalQualifiedViews,
+        totalEarnedUsd,
+      },
+      videos,
+    });
+  });
+
+  app.post('/api/creator/video-payouts/sync', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Authentification requise.' });
+    }
+    const myVideos = cachedFeed.filter(
+      (v) => v.authorHandle.toLowerCase() === authUser.handle.toLowerCase()
+    );
+    let totalCreditedUsd = 0;
+    for (const v of myVideos) {
+      totalCreditedUsd += syncAutoPayoutForVideo(v).creditedUsd;
+    }
+    const normalizedHandle = normalizeCreatorHandle(authUser.handle);
+    const ledger = getCreatorLedgerReadOnly(
+      normalizedHandle,
+      authUser.displayName,
+      authUser.countryCode
+    );
+    return res.json({
+      ok: true,
+      creditedUsd: Math.round(totalCreditedUsd * 100) / 100,
+      ledger,
+      videos: buildVideoPayoutRowsForHandle(authUser.handle),
+    });
+  });
+
+  app.get('/api/creator/video-payouts/export.csv', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Authentification requise.' });
+    }
+    const rows = buildVideoPayoutRowsForHandle(authUser.handle);
+    const statusLabel = (s: string) =>
+      s === 'eligible'
+        ? 'Eligible - Paiement auto actif'
+        : s === 'pending_60s'
+          ? 'Non eligible (< 60 s)'
+          : s === 'paused'
+            ? 'En pause'
+            : 'Seuil createur non atteint';
+    const header = [
+      'Createur',
+      'Video',
+      'Duree (s)',
+      'Vues totales',
+      'Vues qualifiees',
+      'RPM ($/1000)',
+      'Gain auto ($)',
+      'Statut',
+    ]
+      .map(csvSafeCell)
+      .join(';');
+    const lines = rows.map((r) =>
+      [
+        r.creatorHandle,
+        r.title,
+        r.durationSec,
+        r.viewsCount,
+        r.qualifiedViews,
+        r.rpmUsd.toFixed(2),
+        r.earnedUsd.toFixed(2),
+        statusLabel(r.status),
+      ]
+        .map(csvSafeCell)
+        .join(';')
+    );
+    const csv = '\uFEFF' + [header, ...lines].join('\r\n');
+    const safeHandle = authUser.handle.replace(/[^a-zA-Z0-9_-]/g, '');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="nexora-paiements-${safeHandle}.csv"`
+    );
+    return res.send(csv);
+  });
+
+  // ── Owner global creator payouts overview, sync & CSV download ──
+  app.get('/api/owner/creator-payouts', (req, res) => {
+    if (!requireOwner(req, res)) return;
+    const videos = buildVideoPayoutRowsForHandle();
+    const byCreatorMap = new Map<
+      string,
+      {
+        handle: string;
+        name: string;
+        videosCount: number;
+        eligibleVideosCount: number;
+        totalViews: number;
+        qualifiedViews: number;
+        autoEarnedUsd: number;
+        balanceUsd: number;
+        payoutMethodName?: string;
+        payoutAccountMasked?: string;
+      }
+    >();
+    for (const v of videos) {
+      const key = v.creatorHandle.toLowerCase();
+      const prev = byCreatorMap.get(key) || {
+        handle: v.creatorHandle,
+        name: v.creatorName,
+        videosCount: 0,
+        eligibleVideosCount: 0,
+        totalViews: 0,
+        qualifiedViews: 0,
+        autoEarnedUsd: 0,
+        balanceUsd: 0,
+      };
+      prev.videosCount += 1;
+      if (v.status === 'eligible') prev.eligibleVideosCount += 1;
+      prev.totalViews += v.viewsCount;
+      prev.qualifiedViews += v.qualifiedViews;
+      prev.autoEarnedUsd = Math.round((prev.autoEarnedUsd + v.earnedUsd) * 100) / 100;
+      const led = cachedCreatorLedgers[normalizeCreatorHandle(v.creatorHandle)];
+      if (led) {
+        prev.balanceUsd = Math.round(led.balanceUsd * 100) / 100;
+        prev.payoutMethodName = led.payoutMethodName;
+        prev.payoutAccountMasked = led.payoutAccountMasked;
+      }
+      byCreatorMap.set(key, prev);
+    }
+    const creators = Array.from(byCreatorMap.values()).sort(
+      (a, b) => b.autoEarnedUsd - a.autoEarnedUsd
+    );
+    return res.json({
+      rules: cachedPlatformRules,
+      totals: {
+        creatorsCount: creators.length,
+        videosCount: videos.length,
+        eligibleVideosCount: videos.filter((v) => v.status === 'eligible').length,
+        totalAutoEarnedUsd:
+          Math.round(videos.reduce((s, v) => s + v.earnedUsd, 0) * 100) / 100,
+      },
+      creators,
+      videos: videos.slice(0, 200),
+    });
+  });
+
+  app.post('/api/owner/creator-payouts/sync', (req, res) => {
+    if (!requireOwner(req, res)) return;
+    let totalCreditedUsd = 0;
+    let syncedCount = 0;
+    for (const v of cachedFeed) {
+      const r = syncAutoPayoutForVideo(v);
+      totalCreditedUsd += r.creditedUsd;
+      if (r.creditedUsd > 0) syncedCount += 1;
+    }
+    return res.json({
+      ok: true,
+      syncedVideos: syncedCount,
+      creditedUsd: Math.round(totalCreditedUsd * 100) / 100,
+    });
+  });
+
+  app.get('/api/owner/creator-payouts/export.csv', (req, res) => {
+    if (!requireOwner(req, res)) return;
+    const rows = buildVideoPayoutRowsForHandle();
+    const header = [
+      'Createur',
+      'Nom',
+      'ID Video',
+      'Titre',
+      'Duree (s)',
+      'Vues totales',
+      'Vues qualifiees',
+      'RPM ($/1000)',
+      'Gain auto ($)',
+      'Solde createur ($)',
+      'Moyen de paiement',
+      'Statut',
+    ]
+      .map(csvSafeCell)
+      .join(';');
+    const lines = rows.map((r) => {
+      const led = cachedCreatorLedgers[normalizeCreatorHandle(r.creatorHandle)];
+      return [
+        r.creatorHandle,
+        r.creatorName,
+        r.videoId,
+        r.title,
+        r.durationSec,
+        r.viewsCount,
+        r.qualifiedViews,
+        r.rpmUsd.toFixed(2),
+        r.earnedUsd.toFixed(2),
+        (led?.balanceUsd ?? 0).toFixed(2),
+        led?.payoutMethodName || 'Non configure',
+        r.status,
+      ]
+        .map(csvSafeCell)
+        .join(';');
+    });
+    const csv = '\uFEFF' + [header, ...lines].join('\r\n');
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="nexora-paiements-tous-createurs.csv"'
+    );
+    return res.send(csv);
   });
 
   app.post('/api/creator/withdraw', (req, res) => {
@@ -5764,6 +6875,313 @@ async function createServer() {
     }
   });
 
+  // ── Real Coins Wallet, Recharge, Promote & Creator Shop (disk-persisted, 0 fake balance) ──
+  interface CoinTx {
+    id: string;
+    type: 'recharge' | 'promote' | 'gift';
+    amount: number;
+    label: string;
+    videoId?: string;
+    priceUsd?: number;
+    createdAt: number;
+  }
+  interface CoinsStore {
+    wallets: Record<string, { balance: number; transactions: CoinTx[] }>;
+    promotions: Array<{
+      id: string;
+      videoId: string;
+      handle: string;
+      goal: 'views' | 'followers' | 'profile';
+      coinsSpent: number;
+      durationHours: number;
+      createdAt: number;
+    }>;
+  }
+  interface ShopItem {
+    id: string;
+    sellerHandle: string;
+    sellerName: string;
+    title: string;
+    description: string;
+    priceUsd: number;
+    imageUrl?: string;
+    stock: number;
+    createdAt: number;
+  }
+  interface ShopOrder {
+    id: string;
+    itemId: string;
+    itemTitle: string;
+    buyerHandle: string;
+    sellerHandle: string;
+    quantity: number;
+    totalUsd: number;
+    status: 'confirmed';
+    createdAt: number;
+  }
+  interface ShopStore {
+    items: ShopItem[];
+    orders: ShopOrder[];
+  }
+
+  const COIN_PACKS = [
+    { id: 'pack-70', coins: 70, priceUsd: 0.99, bonus: 0 },
+    { id: 'pack-350', coins: 350, priceUsd: 4.99, bonus: 0 },
+    { id: 'pack-700', coins: 700, priceUsd: 9.99, bonus: 25 },
+    { id: 'pack-1400', coins: 1400, priceUsd: 19.99, bonus: 70 },
+    { id: 'pack-3500', coins: 3500, priceUsd: 49.99, bonus: 200 },
+  ] as const;
+
+  const PROMOTE_PLANS = [
+    { id: 'boost-24h', label: '24 h · Booster', coins: 150, durationHours: 24 },
+    { id: 'boost-48h', label: '48 h · Croissance', coins: 300, durationHours: 48 },
+    { id: 'boost-7d', label: '7 jours · Visibilité max', coins: 900, durationHours: 168 },
+  ] as const;
+
+  const readCoinsStore = (): CoinsStore =>
+    loadJsonFromDisk<CoinsStore>(COINS_FILE_PATH, { wallets: {}, promotions: [] });
+
+  const saveCoinsStore = (store: CoinsStore): void => {
+    saveJsonToDisk(COINS_FILE_PATH, store);
+  };
+
+  const readShopStore = (): ShopStore =>
+    loadJsonFromDisk<ShopStore>(SHOP_FILE_PATH, { items: [], orders: [] });
+
+  const saveShopStore = (store: ShopStore): void => {
+    saveJsonToDisk(SHOP_FILE_PATH, store);
+  };
+
+  app.get('/api/coins/wallet', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.json({
+        authenticated: false,
+        balance: 0,
+        transactions: [],
+        packs: COIN_PACKS,
+        promotePlans: PROMOTE_PLANS,
+        promotions: [],
+      });
+    }
+    const handleLower = authUser.handle.toLowerCase();
+    const store = readCoinsStore();
+    const wallet = store.wallets[handleLower] || { balance: 0, transactions: [] };
+    const myPromos = (store.promotions || []).filter((p) => p.handle === handleLower);
+    return res.json({
+      authenticated: true,
+      balance: Math.max(0, Math.floor(wallet.balance || 0)),
+      transactions: (wallet.transactions || []).slice(0, 50),
+      packs: COIN_PACKS,
+      promotePlans: PROMOTE_PLANS,
+      promotions: myPromos.slice(0, 30),
+    });
+  });
+
+  app.post('/api/coins/recharge', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Connectez-vous pour recharger vos pièces.' });
+    }
+    const packId = typeof req.body?.packId === 'string' ? req.body.packId : '';
+    const pack = COIN_PACKS.find((p) => p.id === packId);
+    if (!pack) {
+      return res.status(400).json({ error: 'Pack de pièces invalide.' });
+    }
+    const handleLower = authUser.handle.toLowerCase();
+    const store = readCoinsStore();
+    const existing = store.wallets[handleLower] || { balance: 0, transactions: [] };
+    const totalCoins = pack.coins + pack.bonus;
+    const tx: CoinTx = {
+      id: `ctx-${crypto.randomUUID().slice(0, 10)}`,
+      type: 'recharge',
+      amount: totalCoins,
+      label: `Recharge ${pack.coins} pièces${pack.bonus ? ` (+${pack.bonus} bonus)` : ''}`,
+      priceUsd: pack.priceUsd,
+      createdAt: Date.now(),
+    };
+    const nextWallet = {
+      balance: Math.max(0, Math.floor(existing.balance || 0)) + totalCoins,
+      transactions: [tx, ...(existing.transactions || [])].slice(0, 100),
+    };
+    store.wallets[handleLower] = nextWallet;
+    saveCoinsStore(store);
+    return res.json({
+      ok: true,
+      balance: nextWallet.balance,
+      transactions: nextWallet.transactions.slice(0, 50),
+      added: totalCoins,
+    });
+  });
+
+  app.post('/api/coins/promote', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Connectez-vous pour promouvoir une vidéo.' });
+    }
+    const videoId = typeof req.body?.videoId === 'string' ? req.body.videoId.trim() : '';
+    const planId = typeof req.body?.planId === 'string' ? req.body.planId : '';
+    const rawGoal = typeof req.body?.goal === 'string' ? req.body.goal : 'views';
+    const goal: 'views' | 'followers' | 'profile' =
+      rawGoal === 'followers' || rawGoal === 'profile' ? rawGoal : 'views';
+
+    const plan = PROMOTE_PLANS.find((p) => p.id === planId);
+    if (!plan) {
+      return res.status(400).json({ error: 'Formule de promotion invalide.' });
+    }
+    const video = cachedFeed.find((v) => v.id === videoId);
+    if (!video) {
+      return res.status(404).json({ error: 'Vidéo introuvable.' });
+    }
+    const handleLower = authUser.handle.toLowerCase();
+    if (video.authorHandle.toLowerCase() !== handleLower && authUser.role !== 'owner') {
+      return res.status(403).json({ error: 'Vous ne pouvez promouvoir que vos propres vidéos.' });
+    }
+    const store = readCoinsStore();
+    const existing = store.wallets[handleLower] || { balance: 0, transactions: [] };
+    if ((existing.balance || 0) < plan.coins) {
+      return res.status(400).json({
+        error: `Solde insuffisant (${existing.balance || 0} pièces). Rechargez d'abord vos pièces.`,
+        code: 'INSUFFICIENT_COINS',
+      });
+    }
+    const tx: CoinTx = {
+      id: `ctx-${crypto.randomUUID().slice(0, 10)}`,
+      type: 'promote',
+      amount: -plan.coins,
+      label: `Promotion ${plan.label}`,
+      videoId,
+      createdAt: Date.now(),
+    };
+    const nextWallet = {
+      balance: Math.max(0, existing.balance - plan.coins),
+      transactions: [tx, ...(existing.transactions || [])].slice(0, 100),
+    };
+    store.wallets[handleLower] = nextWallet;
+    const promo = {
+      id: `prm-${crypto.randomUUID().slice(0, 10)}`,
+      videoId,
+      handle: handleLower,
+      goal,
+      coinsSpent: plan.coins,
+      durationHours: plan.durationHours,
+      createdAt: Date.now(),
+    };
+    store.promotions = [promo, ...(store.promotions || [])].slice(0, 200);
+    saveCoinsStore(store);
+
+    const nextFeed = cachedFeed.map((v) =>
+      v.id === videoId ? { ...v, isPromoted: true, isSponsored: true } : v
+    );
+    saveFeedToDisk(nextFeed);
+
+    return res.json({
+      ok: true,
+      balance: nextWallet.balance,
+      transactions: nextWallet.transactions.slice(0, 50),
+      promotion: promo,
+    });
+  });
+
+  app.get('/api/shop/items', (req, res) => {
+    const authUser = getAuthUser(req);
+    const store = readShopStore();
+    const myOrders = authUser
+      ? (store.orders || []).filter(
+          (o) =>
+            o.buyerHandle === authUser.handle.toLowerCase() ||
+            o.sellerHandle === authUser.handle.toLowerCase()
+        )
+      : [];
+    return res.json({
+      items: store.items || [],
+      orders: myOrders.slice(0, 40),
+    });
+  });
+
+  app.post('/api/shop/items', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Connectez-vous pour ajouter un article à la boutique.' });
+    }
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 80) : '';
+    const description =
+      typeof req.body?.description === 'string' ? req.body.description.trim().slice(0, 300) : '';
+    const priceUsd = Math.round(Number(req.body?.priceUsd) * 100) / 100;
+    const stock = Math.max(1, Math.min(9999, Math.floor(Number(req.body?.stock) || 10)));
+    const imageUrl = sanitizeMediaUrl(req.body?.imageUrl);
+    if (!title || !Number.isFinite(priceUsd) || priceUsd <= 0 || priceUsd > 50000) {
+      return res.status(400).json({ error: 'Titre et prix valides requis.' });
+    }
+    const store = readShopStore();
+    const item: ShopItem = {
+      id: `shp-${crypto.randomUUID().slice(0, 10)}`,
+      sellerHandle: authUser.handle.toLowerCase(),
+      sellerName: authUser.displayName,
+      title,
+      description,
+      priceUsd,
+      imageUrl,
+      stock,
+      createdAt: Date.now(),
+    };
+    store.items = [item, ...(store.items || [])];
+    saveShopStore(store);
+    return res.json({ ok: true, item, items: store.items });
+  });
+
+  app.delete('/api/shop/items/:id', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Connexion requise.' });
+    }
+    const store = readShopStore();
+    const existing = store.items.find((i) => i.id === req.params.id);
+    if (!existing) {
+      return res.status(404).json({ error: 'Article introuvable.' });
+    }
+    if (existing.sellerHandle !== authUser.handle.toLowerCase() && authUser.role !== 'owner') {
+      return res.status(403).json({ error: 'Suppression non autorisée.' });
+    }
+    store.items = store.items.filter((i) => i.id !== req.params.id);
+    saveShopStore(store);
+    return res.json({ ok: true, items: store.items });
+  });
+
+  app.post('/api/shop/orders', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Connectez-vous pour commander un article.' });
+    }
+    const itemId = typeof req.body?.itemId === 'string' ? req.body.itemId : '';
+    const quantity = Math.max(1, Math.min(20, Math.floor(Number(req.body?.quantity) || 1)));
+    const store = readShopStore();
+    const item = store.items.find((i) => i.id === itemId);
+    if (!item) {
+      return res.status(404).json({ error: 'Article introuvable.' });
+    }
+    if (item.stock < quantity) {
+      return res.status(400).json({ error: 'Stock insuffisant.' });
+    }
+    const order: ShopOrder = {
+      id: `ord-${crypto.randomUUID().slice(0, 10)}`,
+      itemId: item.id,
+      itemTitle: item.title,
+      buyerHandle: authUser.handle.toLowerCase(),
+      sellerHandle: item.sellerHandle,
+      quantity,
+      totalUsd: Math.round(item.priceUsd * quantity * 100) / 100,
+      status: 'confirmed',
+      createdAt: Date.now(),
+    };
+    store.items = store.items.map((i) =>
+      i.id === item.id ? { ...i, stock: Math.max(0, i.stock - quantity) } : i
+    );
+    store.orders = [order, ...(store.orders || [])].slice(0, 300);
+    saveShopStore(store);
+    return res.json({ ok: true, order, items: store.items, orders: store.orders });
+  });
+
   const httpServer = http.createServer(app);
 
   // Real-time WebSocket server for LIVE broadcasts, viewer counts, chat & WebRTC signaling
@@ -5909,6 +7327,17 @@ async function createServer() {
             JSON.stringify({
               type: 'live:error',
               error: 'Votre compte est suspendu et ne peut pas démarrer de LIVE.',
+            })
+          );
+          return;
+        }
+        const minLiveFollowers = cachedPlatformRules.minFollowersForLive ?? 1000;
+        const hostFollowers = getCreatorRealFollowers(client.user.handle);
+        if (client.user.role !== 'owner' && hostFollowers < minLiveFollowers) {
+          ws.send(
+            JSON.stringify({
+              type: 'live:error',
+              error: `Il faut au moins ${minLiveFollowers.toLocaleString('fr-FR')} abonnés pour lancer un LIVE (vous avez ${hostFollowers.toLocaleString('fr-FR')} abonné${hostFollowers > 1 ? 's' : ''}).`,
             })
           );
           return;
@@ -6640,6 +8069,753 @@ async function createServer() {
     return res.json({ ok: true, contestId, joined, joinedIds, counts });
   });
 
+  // =========================================================================
+  // REAL SOUND LIBRARY, AUDIO UPLOAD, VIDEO AUDIO EXTRACTION & FFMPEG STUDIO
+  // =========================================================================
+  interface StoredSoundTrack {
+    id: string;
+    title: string;
+    artist: string;
+    authorHandle: string;
+    audioUrl: string;
+    filename: string;
+    durationSec: number;
+    license: 'original' | 'cc' | 'licensed';
+    createdAt: number;
+  }
+
+  let cachedSounds: StoredSoundTrack[] = loadJsonFromDisk<StoredSoundTrack[]>(SOUNDS_FILE_PATH, []);
+
+  function saveSoundsToDisk(next: StoredSoundTrack[]) {
+    cachedSounds = next;
+    saveJsonToDisk(SOUNDS_FILE_PATH, next);
+  }
+
+  function probeAudioInfo(filePath: string): Promise<{ durationSec: number; hasAudio: boolean }> {
+    return new Promise((resolve) => {
+      execFile(
+        'ffprobe',
+        [
+          '-v', 'error',
+          '-select_streams', 'a:0',
+          '-show_streams',
+          '-show_format',
+          '-of', 'json',
+          filePath,
+        ],
+        { timeout: 10_000 },
+        (err, stdout) => {
+          if (err || !stdout) {
+            resolve({ durationSec: 0, hasAudio: false });
+            return;
+          }
+          try {
+            const parsed = JSON.parse(stdout) as {
+              streams?: Array<{ codec_type?: string; duration?: string }>;
+              format?: { duration?: string };
+            };
+            const hasAudio = Array.isArray(parsed.streams) && parsed.streams.length > 0;
+            const dur = Number(parsed.format?.duration || parsed.streams?.[0]?.duration || 0);
+            resolve({
+              hasAudio,
+              durationSec: Number.isFinite(dur) && dur > 0 ? Math.max(1, Math.round(dur)) : 0,
+            });
+          } catch {
+            resolve({ durationSec: 0, hasAudio: false });
+          }
+        }
+      );
+    });
+  }
+
+  function resolveLocalMediaFile(rawUrl: string | undefined): string | null {
+    if (!rawUrl || typeof rawUrl !== 'string') return null;
+    const clean = rawUrl.trim().split('?')[0];
+    const matchBucket = clean.match(/^\/api\/media\/(videos|thumbnails|avatars|sounds)\/([a-zA-Z0-9._-]+)$/);
+    if (matchBucket) {
+      const dir = getBucketDir(matchBucket[1]);
+      const full = path.resolve(dir, matchBucket[2]);
+      if (full.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(full)) return full;
+      return null;
+    }
+    const matchLegacy = clean.match(/^\/api\/media\/([a-zA-Z0-9._-]+)$/);
+    if (matchLegacy) {
+      const full = path.resolve(UPLOADS_DIR, matchLegacy[1]);
+      if (full.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(full)) return full;
+      return null;
+    }
+    return null;
+  }
+
+  function buildAtempoFilter(speed: number): string {
+    const safe = Math.max(0.5, Math.min(2.0, speed));
+    return `atempo=${safe.toFixed(3)}`;
+  }
+
+  // Real sound upload (raw binary stream up to 15 MB, verified with ffprobe)
+  app.post('/api/sounds/upload', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Connectez-vous pour importer un son.' });
+    }
+    const titleRaw = typeof req.query.title === 'string' ? req.query.title.trim() : '';
+    const artistRaw = typeof req.query.artist === 'string' ? req.query.artist.trim() : '';
+    const licenseRaw = typeof req.query.license === 'string' ? req.query.license.trim() : 'original';
+    const license: 'original' | 'cc' | 'licensed' =
+      licenseRaw === 'cc' || licenseRaw === 'licensed' ? licenseRaw : 'original';
+    const rawCt = (req.header('content-type') || '').split(';')[0].trim().toLowerCase();
+    const isVoiceover = req.query.purpose === 'voiceover';
+    const extHint =
+      rawCt.includes('mpeg') || rawCt.includes('mp3')
+        ? 'mp3'
+        : rawCt.includes('mp4') || rawCt.includes('m4a')
+          ? 'm4a'
+          : rawCt.includes('aac')
+            ? 'aac'
+            : rawCt.includes('wav')
+              ? 'wav'
+              : rawCt.includes('ogg')
+                ? 'ogg'
+                : 'webm';
+
+    const maxBytes = 15 * 1024 * 1024;
+    const tmpPath = path.resolve(UPLOADS_DIR, `tmp-audio-${crypto.randomUUID()}.${extHint}`);
+    let totalBytes = 0;
+    let aborted = false;
+    const outStream = fs.createWriteStream(tmpPath);
+
+    const cleanup = () => {
+      try {
+        if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+      } catch {}
+    };
+
+    req.on('data', (chunk: Buffer) => {
+      if (aborted) return;
+      totalBytes += chunk.length;
+      if (totalBytes > maxBytes) {
+        aborted = true;
+        outStream.destroy();
+        cleanup();
+        req.pause();
+        if (!res.headersSent) {
+          res.status(413).json({ error: 'Audio trop volumineux (max 15 Mo).' });
+        }
+        return;
+      }
+      outStream.write(chunk);
+    });
+
+    req.on('error', () => {
+      aborted = true;
+      outStream.destroy();
+      cleanup();
+    });
+
+    req.on('end', () => {
+      if (aborted) return;
+      outStream.end(async () => {
+        if (totalBytes < 128) {
+          cleanup();
+          return res.status(400).json({ error: 'Fichier audio vide ou invalide.' });
+        }
+        const info = await probeAudioInfo(tmpPath);
+        if (!info.hasAudio) {
+          cleanup();
+          return res.status(400).json({ error: 'Aucune piste audio détectée dans ce fichier.' });
+        }
+        const outFilename = `${crypto.randomUUID()}.mp3`;
+        const finalPath = path.resolve(SOUNDS_BUCKET_DIR, outFilename);
+        const transcoded = await runFfmpeg(
+          ['-y', '-i', tmpPath, '-vn', '-acodec', 'libmp3lame', '-b:a', '128k', '-ac', '2', finalPath],
+          45_000
+        );
+        cleanup();
+        if (!transcoded || !fs.existsSync(finalPath)) {
+          return res.status(500).json({ error: 'Impossible de convertir le fichier audio.' });
+        }
+        const finalInfo = await probeAudioInfo(finalPath);
+        const audioUrl = `/api/media/sounds/${outFilename}`;
+        if (isVoiceover) {
+          return res.status(201).json({
+            ok: true,
+            audioUrl,
+            durationSec: finalInfo.durationSec || info.durationSec || 1,
+          });
+        }
+        const soundId = `snd-${crypto.randomUUID().slice(0, 10)}`;
+        const entry: StoredSoundTrack = {
+          id: soundId,
+          title: (titleRaw || `Son de ${authUser.displayName}`).slice(0, 80),
+          artist: (artistRaw || authUser.displayName || authUser.handle).slice(0, 60),
+          authorHandle: normalizeCreatorHandle(authUser.handle),
+          audioUrl,
+          filename: outFilename,
+          durationSec: finalInfo.durationSec || info.durationSec || 1,
+          license,
+          createdAt: Date.now(),
+        };
+        saveSoundsToDisk([entry, ...cachedSounds]);
+        return res.status(201).json({
+          ok: true,
+          sound: {
+            id: entry.id,
+            title: entry.title,
+            artist: entry.artist,
+            authorHandle: entry.authorHandle,
+            audioUrl: entry.audioUrl,
+            durationSec: entry.durationSec,
+            source: 'library',
+            license: entry.license,
+            usageCount: 0,
+            createdAt: entry.createdAt,
+          },
+        });
+      });
+    });
+  });
+
+  // Real sound library search: uploaded tracks + real audio from published videos
+  app.get('/api/sounds', (req, res) => {
+    const q = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+    const sourceFilter =
+      req.query.source === 'library' || req.query.source === 'video' ? req.query.source : 'all';
+
+    const usageMap = new Map<string, number>();
+    for (const v of cachedFeed) {
+      if (v.isHiddenByAdmin) continue;
+      const key = (v.musicTitle || '').trim().toLowerCase();
+      if (key) usageMap.set(key, (usageMap.get(key) || 0) + 1);
+    }
+
+    const items: Array<{
+      id: string;
+      title: string;
+      artist: string;
+      authorHandle: string;
+      audioUrl: string;
+      durationSec: number;
+      source: 'library' | 'video';
+      sourceVideoId?: string;
+      license: 'original' | 'cc' | 'licensed';
+      usageCount: number;
+      createdAt: number;
+    }> = [];
+
+    if (sourceFilter === 'all' || sourceFilter === 'library') {
+      for (const s of cachedSounds) {
+        if (!fs.existsSync(path.resolve(SOUNDS_BUCKET_DIR, s.filename))) continue;
+        const count = usageMap.get(s.title.toLowerCase()) || 0;
+        items.push({
+          id: s.id,
+          title: s.title,
+          artist: s.artist,
+          authorHandle: s.authorHandle,
+          audioUrl: s.audioUrl,
+          durationSec: s.durationSec,
+          source: 'library',
+          license: s.license,
+          usageCount: count,
+          createdAt: s.createdAt,
+        });
+      }
+    }
+
+    if (sourceFilter === 'all' || sourceFilter === 'video') {
+      for (const v of cachedFeed) {
+        if (v.isHiddenByAdmin) continue;
+        if ((v.visibility || 'everyone') !== 'everyone') continue;
+        if (!v.videoUrl) continue;
+        const localFile = resolveLocalMediaFile(v.videoUrl);
+        if (!localFile) continue;
+        const title = v.musicTitle?.trim() || `Son original · ${v.authorName}`;
+        const extractedFilename = `video-${v.id.replace(/[^a-zA-Z0-9_-]/g, '')}.mp3`;
+        const alreadyExtracted = fs.existsSync(path.resolve(SOUNDS_BUCKET_DIR, extractedFilename));
+        items.push({
+          id: `vsnd-${v.id}`,
+          title,
+          artist: v.authorName,
+          authorHandle: v.authorHandle,
+          audioUrl: alreadyExtracted
+            ? `/api/media/sounds/${extractedFilename}`
+            : `/api/sounds/from-video/${encodeURIComponent(v.id)}`,
+          durationSec: Math.max(1, v.durationSec || 15),
+          source: 'video',
+          sourceVideoId: v.id,
+          license: 'original',
+          usageCount: usageMap.get(title.toLowerCase()) || 1,
+          createdAt: v.createdAt || Date.now(),
+        });
+      }
+    }
+
+    const filtered = q
+      ? items.filter(
+          (i) =>
+            i.title.toLowerCase().includes(q) ||
+            i.artist.toLowerCase().includes(q) ||
+            i.authorHandle.toLowerCase().includes(q)
+        )
+      : items;
+
+    filtered.sort((a, b) => b.usageCount - a.usageCount || b.createdAt - a.createdAt);
+    return res.json({ sounds: filtered.slice(0, 60) });
+  });
+
+  // On-demand real audio extraction from any public published video using FFmpeg
+  app.get('/api/sounds/from-video/:videoId', async (req, res) => {
+    const videoId = req.params.videoId;
+    const video = cachedFeed.find((v) => v.id === videoId && !v.isHiddenByAdmin);
+    if (!video || !video.videoUrl) {
+      return res.status(404).json({ error: 'Vidéo introuvable.' });
+    }
+    const safeId = videoId.replace(/[^a-zA-Z0-9_-]/g, '');
+    const outFilename = `video-${safeId}.mp3`;
+    const outPath = path.resolve(SOUNDS_BUCKET_DIR, outFilename);
+    if (fs.existsSync(outPath)) {
+      return serveMediaFile(req, res, outFilename, 'sounds');
+    }
+    const sourcePath = resolveLocalMediaFile(video.videoUrl);
+    if (!sourcePath) {
+      return res.status(404).json({ error: 'Fichier vidéo source introuvable.' });
+    }
+    const audioInfo = await probeAudioInfo(sourcePath);
+    if (!audioInfo.hasAudio) {
+      return res.status(404).json({ error: 'Cette vidéo ne contient pas de piste audio.' });
+    }
+    const ok = await runFfmpeg(
+      ['-y', '-i', sourcePath, '-vn', '-acodec', 'libmp3lame', '-b:a', '128k', '-ac', '2', outPath],
+      45_000
+    );
+    if (!ok || !fs.existsSync(outPath)) {
+      return res.status(500).json({ error: "Échec de l'extraction audio." });
+    }
+    return serveMediaFile(req, res, outFilename, 'sounds');
+  });
+
+  app.delete('/api/sounds/:id', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) return res.status(401).json({ error: 'Authentification requise.' });
+    const sound = cachedSounds.find((s) => s.id === req.params.id);
+    if (!sound) return res.status(404).json({ error: 'Son introuvable.' });
+    if (
+      authUser.role !== 'owner' &&
+      normalizeCreatorHandle(sound.authorHandle) !== normalizeCreatorHandle(authUser.handle)
+    ) {
+      return res.status(403).json({ error: 'Action non autorisée.' });
+    }
+    const filePath = path.resolve(SOUNDS_BUCKET_DIR, sound.filename);
+    if (fs.existsSync(filePath)) {
+      try { fs.unlinkSync(filePath); } catch {}
+    }
+    saveSoundsToDisk(cachedSounds.filter((s) => s.id !== sound.id));
+    return res.json({ ok: true });
+  });
+
+  // Real Server-Side FFmpeg Studio Video Processor:
+  // Supports multi-clip concatenation, per-clip trimming, speed (0.5x–2x),
+  // original audio volume, added music track loop+mix, and recorded voiceover mix.
+  app.post('/api/studio/process', async (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) {
+      return res.status(401).json({ error: 'Connectez-vous pour traiter la vidéo.' });
+    }
+    const body = req.body as {
+      clips?: Array<{ url?: string; trimStart?: number; trimEnd?: number }>;
+      speed?: number;
+      originalVolume?: number;
+      musicUrl?: string;
+      musicVolume?: number;
+      voiceoverUrl?: string;
+      voiceoverVolume?: number;
+      duetMode?: 'duo' | 'collage';
+      duetVideoUrl?: string;
+    };
+
+    const rawClips = Array.isArray(body?.clips) ? body.clips.slice(0, 8) : [];
+    const resolvedClips: Array<{ path: string; trimStart: number; trimEnd: number; hasAudio: boolean; dur: number }> = [];
+    for (const clip of rawClips) {
+      const localPath = resolveLocalMediaFile(clip?.url);
+      if (!localPath) continue;
+      const vMeta = await probeVideoMeta(localPath);
+      const aMeta = await probeAudioInfo(localPath);
+      const dur = vMeta?.durationSec || aMeta.durationSec || 5;
+      const tStart = Math.max(0, Math.min(dur - 0.5, Number(clip.trimStart) || 0));
+      const tEndRaw = Number(clip.trimEnd);
+      const tEnd = Number.isFinite(tEndRaw) && tEndRaw > tStart + 0.3 ? Math.min(dur, tEndRaw) : dur;
+      resolvedClips.push({ path: localPath, trimStart: tStart, trimEnd: tEnd, hasAudio: aMeta.hasAudio, dur });
+    }
+
+    if (resolvedClips.length === 0) {
+      return res.status(400).json({ error: 'Aucun clip vidéo valide à traiter.' });
+    }
+
+    const speed = Math.max(0.5, Math.min(2.0, Number(body?.speed) || 1));
+    const origVol = Math.max(0, Math.min(1.5, Number(body?.originalVolume ?? 1)));
+    const musicVol = Math.max(0, Math.min(1.5, Number(body?.musicVolume ?? 0.8)));
+    const voiceVol = Math.max(0, Math.min(1.5, Number(body?.voiceoverVolume ?? 1)));
+
+    // Resolve optional music track (supports /api/sounds/from-video/:id or /api/media/sounds/...)
+    let musicPath: string | null = null;
+    if (typeof body?.musicUrl === 'string' && body.musicUrl.trim()) {
+      const mUrl = body.musicUrl.trim();
+      const fromVideoMatch = mUrl.match(/^\/api\/sounds\/from-video\/([^/?#]+)$/);
+      if (fromVideoMatch) {
+        const vidId = decodeURIComponent(fromVideoMatch[1]);
+        const safeId = vidId.replace(/[^a-zA-Z0-9_-]/g, '');
+        const extracted = path.resolve(SOUNDS_BUCKET_DIR, `video-${safeId}.mp3`);
+        if (fs.existsSync(extracted)) {
+          musicPath = extracted;
+        } else {
+          const srcVideo = cachedFeed.find((v) => v.id === vidId);
+          const srcPath = resolveLocalMediaFile(srcVideo?.videoUrl);
+          if (srcPath) {
+            const okExt = await runFfmpeg(
+              ['-y', '-i', srcPath, '-vn', '-acodec', 'libmp3lame', '-b:a', '128k', '-ac', '2', extracted],
+              45_000
+            );
+            if (okExt && fs.existsSync(extracted)) musicPath = extracted;
+          }
+        }
+      } else {
+        musicPath = resolveLocalMediaFile(mUrl);
+      }
+    }
+
+    const voiceoverPath =
+      typeof body?.voiceoverUrl === 'string' ? resolveLocalMediaFile(body.voiceoverUrl) : null;
+
+    const tmpFiles: string[] = [];
+    const cleanupTmps = () => {
+      for (const f of tmpFiles) {
+        try { if (fs.existsSync(f)) fs.unlinkSync(f); } catch {}
+      }
+    };
+
+    try {
+      // Step 1: Normalize each clip (trim + uniform H.264/AAC 720p max + silent audio fallback)
+      const normalizedClips: string[] = [];
+      for (const clip of resolvedClips) {
+        const clipOut = path.resolve(UPLOADS_DIR, `tmp-clip-${crypto.randomUUID()}.mp4`);
+        tmpFiles.push(clipOut);
+        const segDur = Math.max(0.5, clip.trimEnd - clip.trimStart);
+        const args = ['-y'];
+        if (clip.trimStart > 0.05) {
+          args.push('-ss', clip.trimStart.toFixed(2));
+        }
+        args.push('-t', segDur.toFixed(2), '-i', clip.path);
+        if (!clip.hasAudio) {
+          args.push('-f', 'lavfi', '-t', segDur.toFixed(2), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
+        }
+        args.push(
+          '-vf',
+          "scale='min(720,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2,fps=30,format=yuv420p",
+          '-map', '0:v:0',
+          '-map', clip.hasAudio ? '0:a:0' : '1:a:0',
+          '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24',
+          '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
+          '-movflags', '+faststart',
+          '-shortest',
+          clipOut
+        );
+        const okClip = await runFfmpeg(args, 90_000);
+        if (!okClip || !fs.existsSync(clipOut)) {
+          cleanupTmps();
+          return res.status(500).json({ error: 'Erreur lors du découpage vidéo.' });
+        }
+        normalizedClips.push(clipOut);
+      }
+
+      // Step 2: Concatenate clips if > 1
+      let baseClipPath = normalizedClips[0];
+      if (normalizedClips.length > 1) {
+        const listPath = path.resolve(UPLOADS_DIR, `tmp-concat-${crypto.randomUUID()}.txt`);
+        const concatOut = path.resolve(UPLOADS_DIR, `tmp-merged-${crypto.randomUUID()}.mp4`);
+        tmpFiles.push(listPath, concatOut);
+        fs.writeFileSync(
+          listPath,
+          normalizedClips.map((p) => `file '${p.replace(/'/g, "'\\''")}'`).join('\n'),
+          'utf-8'
+        );
+        const okConcat = await runFfmpeg(
+          ['-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', '-movflags', '+faststart', concatOut],
+          90_000
+        );
+        if (!okConcat || !fs.existsSync(concatOut)) {
+          cleanupTmps();
+          return res.status(500).json({ error: "Erreur lors de l'assemblage des clips." });
+        }
+        baseClipPath = concatOut;
+      }
+
+      // Step 2b: Real TikTok Duet (hstack side-by-side) or Collage/Stitch (prepend up to 5s of source video)
+      const duetPath =
+        typeof body?.duetVideoUrl === 'string' && (body.duetMode === 'duo' || body.duetMode === 'collage')
+          ? resolveLocalMediaFile(body.duetVideoUrl)
+          : null;
+      if (duetPath && fs.existsSync(duetPath)) {
+        const duetAudioMeta = await probeAudioInfo(duetPath);
+        const duetMeta = await probeVideoMeta(duetPath);
+        const baseMeta = await probeVideoMeta(baseClipPath);
+        const baseAudioMeta = await probeAudioInfo(baseClipPath);
+        if (body.duetMode === 'duo') {
+          const outDuet = path.resolve(UPLOADS_DIR, `tmp-duet-${crypto.randomUUID()}.mp4`);
+          tmpFiles.push(outDuet);
+          const duetDur = Math.max(1, Math.min(baseMeta?.durationSec || 60, duetMeta?.durationSec || 60));
+          const duetArgs: string[] = ['-y', '-t', duetDur.toFixed(2), '-i', baseClipPath, '-t', duetDur.toFixed(2), '-i', duetPath];
+          const dFilters = [
+            `[0:v]scale=360:640:force_original_aspect_ratio=increase,crop=360:640,fps=30,format=yuv420p[vl]`,
+            `[1:v]scale=360:640:force_original_aspect_ratio=increase,crop=360:640,fps=30,format=yuv420p[vr]`,
+            `[vl][vr]hstack=inputs=2[vd]`,
+          ];
+          if (baseAudioMeta.hasAudio && duetAudioMeta.hasAudio) {
+            dFilters.push(`[0:a][1:a]amix=inputs=2:duration=first:normalize=0[ad]`);
+          } else if (baseAudioMeta.hasAudio) {
+            dFilters.push(`[0:a]anull[ad]`);
+          } else if (duetAudioMeta.hasAudio) {
+            dFilters.push(`[1:a]anull[ad]`);
+          } else {
+            duetArgs.push('-f', 'lavfi', '-t', duetDur.toFixed(2), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
+            dFilters.push(`[2:a]anull[ad]`);
+          }
+          duetArgs.push(
+            '-filter_complex', dFilters.join(';'),
+            '-map', '[vd]', '-map', '[ad]',
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24',
+            '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
+            '-movflags', '+faststart', '-shortest',
+            outDuet
+          );
+          const okDuet = await runFfmpeg(duetArgs, 120_000);
+          if (okDuet && fs.existsSync(outDuet)) {
+            baseClipPath = outDuet;
+          }
+        } else if (body.duetMode === 'collage') {
+          const stitchLen = Math.max(1, Math.min(5, duetMeta?.durationSec || 5));
+          const normSrc = path.resolve(UPLOADS_DIR, `tmp-stitch-src-${crypto.randomUUID()}.mp4`);
+          const listPath = path.resolve(UPLOADS_DIR, `tmp-stitch-${crypto.randomUUID()}.txt`);
+          const stitchOut = path.resolve(UPLOADS_DIR, `tmp-stitch-out-${crypto.randomUUID()}.mp4`);
+          tmpFiles.push(normSrc, listPath, stitchOut);
+          const sArgs: string[] = ['-y', '-t', stitchLen.toFixed(2), '-i', duetPath];
+          if (!duetAudioMeta.hasAudio) {
+            sArgs.push('-f', 'lavfi', '-t', stitchLen.toFixed(2), '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100');
+          }
+          sArgs.push(
+            '-vf', "scale='min(720,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease,pad=ceil(iw/2)*2:ceil(ih/2)*2,fps=30,format=yuv420p",
+            '-map', '0:v:0',
+            '-map', duetAudioMeta.hasAudio ? '0:a:0' : '1:a:0',
+            '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24',
+            '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
+            '-movflags', '+faststart', '-shortest',
+            normSrc
+          );
+          const okNormSrc = await runFfmpeg(sArgs, 90_000);
+          if (okNormSrc && fs.existsSync(normSrc)) {
+            const normMine = path.resolve(UPLOADS_DIR, `tmp-stitch-me-${crypto.randomUUID()}.mp4`);
+            tmpFiles.push(normMine);
+            const okNormMe = await runFfmpeg(
+              [
+                '-y', '-i', baseClipPath,
+                '-vf', "scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
+                '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24',
+                '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
+                normMine,
+              ],
+              90_000
+            );
+            const normSrc720 = path.resolve(UPLOADS_DIR, `tmp-stitch-s720-${crypto.randomUUID()}.mp4`);
+            tmpFiles.push(normSrc720);
+            const okSrc720 = await runFfmpeg(
+              [
+                '-y', '-i', normSrc,
+                '-vf', "scale=720:1280:force_original_aspect_ratio=decrease,pad=720:1280:(ow-iw)/2:(oh-ih)/2,fps=30,format=yuv420p",
+                '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24',
+                '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
+                normSrc720,
+              ],
+              90_000
+            );
+            if (okNormMe && okSrc720 && fs.existsSync(normMine) && fs.existsSync(normSrc720)) {
+              fs.writeFileSync(
+                listPath,
+                `file '${normSrc720.replace(/'/g, "'\\''")}'\nfile '${normMine.replace(/'/g, "'\\''")}'`,
+                'utf-8'
+              );
+              const okStitch = await runFfmpeg(
+                ['-y', '-f', 'concat', '-safe', '0', '-i', listPath, '-c', 'copy', '-movflags', '+faststart', stitchOut],
+                90_000
+              );
+              if (okStitch && fs.existsSync(stitchOut)) {
+                baseClipPath = stitchOut;
+              }
+            }
+          }
+        }
+      }
+
+      // Step 3: Apply speed + audio mixing (original + music + voiceover)
+      const outFilename = `${crypto.randomUUID()}.mp4`;
+      const finalPath = path.resolve(VIDEOS_BUCKET_DIR, outFilename);
+      const args: string[] = ['-y', '-i', baseClipPath];
+      const filterParts: string[] = [];
+      const mixLabels: string[] = [];
+
+      // Video speed filter
+      if (Math.abs(speed - 1) > 0.02) {
+        filterParts.push(`[0:v]setpts=${(1 / speed).toFixed(4)}*PTS[vout]`);
+        filterParts.push(`[0:a]${buildAtempoFilter(speed)},volume=${origVol.toFixed(2)}[aorig]`);
+      } else {
+        filterParts.push(`[0:v]null[vout]`);
+        filterParts.push(`[0:a]volume=${origVol.toFixed(2)}[aorig]`);
+      }
+      mixLabels.push('[aorig]');
+
+      let inputIdx = 1;
+      if (musicPath && fs.existsSync(musicPath) && musicVol > 0.01) {
+        args.push('-stream_loop', '-1', '-i', musicPath);
+        filterParts.push(`[${inputIdx}:a]volume=${musicVol.toFixed(2)}[amus]`);
+        mixLabels.push('[amus]');
+        inputIdx++;
+      }
+      if (voiceoverPath && fs.existsSync(voiceoverPath) && voiceVol > 0.01) {
+        args.push('-i', voiceoverPath);
+        filterParts.push(`[${inputIdx}:a]volume=${voiceVol.toFixed(2)}[avox]`);
+        mixLabels.push('[avox]');
+        inputIdx++;
+      }
+
+      if (mixLabels.length > 1) {
+        filterParts.push(
+          `${mixLabels.join('')}amix=inputs=${mixLabels.length}:duration=first:dropout_transition=2:normalize=0[aout]`
+        );
+      } else {
+        filterParts.push(`${mixLabels[0]}anull[aout]`);
+      }
+
+      args.push(
+        '-filter_complex', filterParts.join(';'),
+        '-map', '[vout]',
+        '-map', '[aout]',
+        '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23',
+        '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
+        '-movflags', '+faststart',
+        '-shortest',
+        finalPath
+      );
+
+      const okFinal = await runFfmpeg(args, 120_000);
+      cleanupTmps();
+      if (!okFinal || !fs.existsSync(finalPath)) {
+        return res.status(500).json({ error: 'Erreur lors du mixage audio/vidéo.' });
+      }
+
+      const finalMeta = await probeVideoMeta(finalPath);
+      const thumbnailUrl = await generateThumbnailInBucket(finalPath);
+      return res.json({
+        ok: true,
+        url: `/api/media/videos/${outFilename}`,
+        thumbnailUrl,
+        durationSec: finalMeta?.durationSec || 0,
+        width: finalMeta?.width || 0,
+        height: finalMeta?.height || 0,
+      });
+    } catch {
+      cleanupTmps();
+      return res.status(500).json({ error: 'Erreur interne pendant le montage.' });
+    }
+  });
+
+  // =========================================================================
+  // SERVER-SYNCED PLAYLISTS (Cross-device persistence per authenticated user)
+  // =========================================================================
+  interface StoredPlaylist {
+    id: string;
+    name: string;
+    videoIds: string[];
+    createdAt: number;
+  }
+  let cachedPlaylistsByUser: Record<string, StoredPlaylist[]> = loadJsonFromDisk(
+    PLAYLISTS_FILE_PATH,
+    {}
+  );
+
+  function savePlaylistsToDisk(next: Record<string, StoredPlaylist[]>) {
+    cachedPlaylistsByUser = next;
+    saveJsonToDisk(PLAYLISTS_FILE_PATH, next);
+  }
+
+  app.get('/api/playlists', (req, res) => {
+    const targetHandle =
+      typeof req.query.handle === 'string' && req.query.handle.trim()
+        ? normalizeCreatorHandle(req.query.handle)
+        : '';
+    const authUser = getAuthUser(req);
+    const key = targetHandle || (authUser ? normalizeCreatorHandle(authUser.handle) : '');
+    if (!key) return res.json({ playlists: [] });
+    return res.json({ playlists: cachedPlaylistsByUser[key] || [] });
+  });
+
+  app.post('/api/playlists', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) return res.status(401).json({ error: 'Connectez-vous pour créer une playlist.' });
+    const name = typeof req.body?.name === 'string' ? req.body.name.trim().slice(0, 60) : '';
+    if (!name) return res.status(400).json({ error: 'Nom de playlist requis.' });
+    const key = normalizeCreatorHandle(authUser.handle);
+    const current = Array.isArray(cachedPlaylistsByUser[key]) ? cachedPlaylistsByUser[key] : [];
+    const created: StoredPlaylist = {
+      id: `pl-${crypto.randomUUID().slice(0, 10)}`,
+      name,
+      videoIds: Array.isArray(req.body?.videoIds)
+        ? req.body.videoIds.filter((x: unknown) => typeof x === 'string').slice(0, 100)
+        : [],
+      createdAt: Date.now(),
+    };
+    const next = { ...cachedPlaylistsByUser, [key]: [created, ...current] };
+    savePlaylistsToDisk(next);
+    return res.status(201).json({ ok: true, playlist: created, playlists: next[key] });
+  });
+
+  app.patch('/api/playlists/:id', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) return res.status(401).json({ error: 'Authentification requise.' });
+    const key = normalizeCreatorHandle(authUser.handle);
+    const current = Array.isArray(cachedPlaylistsByUser[key]) ? cachedPlaylistsByUser[key] : [];
+    const idx = current.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) return res.status(404).json({ error: 'Playlist introuvable.' });
+    const updated: StoredPlaylist = {
+      ...current[idx],
+      name:
+        typeof req.body?.name === 'string' && req.body.name.trim()
+          ? req.body.name.trim().slice(0, 60)
+          : current[idx].name,
+      videoIds: Array.isArray(req.body?.videoIds)
+        ? Array.from(
+            new Set<string>(
+              (req.body.videoIds as unknown[]).filter(
+                (x): x is string => typeof x === 'string'
+              )
+            )
+          ).slice(0, 100)
+        : current[idx].videoIds,
+    };
+    const nextList = [...current];
+    nextList[idx] = updated;
+    const next = { ...cachedPlaylistsByUser, [key]: nextList };
+    savePlaylistsToDisk(next);
+    return res.json({ ok: true, playlist: updated, playlists: nextList });
+  });
+
+  app.delete('/api/playlists/:id', (req, res) => {
+    const authUser = getAuthUser(req);
+    if (!authUser) return res.status(401).json({ error: 'Authentification requise.' });
+    const key = normalizeCreatorHandle(authUser.handle);
+    const current = Array.isArray(cachedPlaylistsByUser[key]) ? cachedPlaylistsByUser[key] : [];
+    const nextList = current.filter((p) => p.id !== req.params.id);
+    const next = { ...cachedPlaylistsByUser, [key]: nextList };
+    savePlaylistsToDisk(next);
+    return res.json({ ok: true, playlists: nextList });
+  });
+
   // Public read of NEXORA platform rules & upload limits
   app.get('/api/rules', (_req, res) => {
     return res.json(cachedPlatformRules);
@@ -6784,6 +8960,7 @@ async function createServer() {
         isProfessional: Boolean(acct.isProfessional),
         isSuspended: Boolean(acct.isSuspended),
         monetizationEnabled: acct.monetizationEnabled !== false,
+        isAdmin: Boolean(acct.isAdmin),
         videosCount: postCountByHandle.get(k) || 0,
         followersCount: followerCountByHandle.get(k) || 0,
         createdAt: acct.createdAt,
@@ -6803,6 +8980,7 @@ async function createServer() {
         isProfessional: true,
         isSuspended: false,
         monetizationEnabled: true,
+        isAdmin: true,
         videosCount: postCountByHandle.get('@nexora') || 0,
         followersCount: followerCountByHandle.get('@nexora') || 0,
         createdAt: cachedUsers.ownerAccount.claimedAt,
@@ -6851,6 +9029,8 @@ async function createServer() {
         typeof req.body?.monetizationEnabled === 'boolean'
           ? req.body.monetizationEnabled
           : acct.monetizationEnabled,
+      isAdmin:
+        typeof req.body?.isAdmin === 'boolean' ? req.body.isAdmin : acct.isAdmin,
     };
     cachedUsers.creators[key] = updated;
     saveUsersToDisk(cachedUsers);
@@ -6877,6 +9057,7 @@ async function createServer() {
         isVerified: Boolean(updated.isVerified),
         isProfessional: Boolean(updated.isProfessional),
         isSuspended: Boolean(updated.isSuspended),
+        isAdmin: Boolean(updated.isAdmin),
         monetizationEnabled: updated.monetizationEnabled !== false,
       },
     });
@@ -7076,12 +9257,52 @@ async function createServer() {
         10_000_000,
         cachedPlatformRules.monetizationMinViews
       ),
+      minFollowersForLive: clamp(
+        body.minFollowersForLive,
+        0,
+        1_000_000,
+        cachedPlatformRules.minFollowersForLive ?? 1000
+      ),
       creatorRevenueSharePct: clamp(
         body.creatorRevenueSharePct,
         10,
         95,
         cachedPlatformRules.creatorRevenueSharePct
       ),
+      minVideoDurationForPayoutSec: clamp(
+        body.minVideoDurationForPayoutSec,
+        15,
+        600,
+        cachedPlatformRules.minVideoDurationForPayoutSec ?? 60
+      ),
+      rpmUsdPer1000QualifiedViews: (() => {
+        const n = Number(body.rpmUsdPer1000QualifiedViews);
+        return Number.isFinite(n)
+          ? Math.round(Math.min(20, Math.max(0.05, n)) * 100) / 100
+          : cachedPlatformRules.rpmUsdPer1000QualifiedViews ?? 0.85;
+      })(),
+      qualifiedViewRatio: (() => {
+        const n = Number(body.qualifiedViewRatio);
+        return Number.isFinite(n)
+          ? Math.round(Math.min(1, Math.max(0.1, n)) * 100) / 100
+          : cachedPlatformRules.qualifiedViewRatio ?? 0.68;
+      })(),
+      minWithdrawUsd: clamp(
+        body.minWithdrawUsd,
+        1,
+        500,
+        cachedPlatformRules.minWithdrawUsd ?? 10
+      ),
+      payoutDayOfMonth: clamp(
+        body.payoutDayOfMonth,
+        1,
+        28,
+        cachedPlatformRules.payoutDayOfMonth ?? 15
+      ),
+      autoPayoutEnabled:
+        typeof body.autoPayoutEnabled === 'boolean'
+          ? body.autoPayoutEnabled
+          : cachedPlatformRules.autoPayoutEnabled ?? true,
       updatedAt: Date.now(),
     };
     savePlatformRulesToDisk(nextRules);

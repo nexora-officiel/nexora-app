@@ -5,13 +5,7 @@ import type {
   VideoPost,
 } from '../types/nexora.ts';
 
-export const SOUND_LIBRARY = [
-  { id: 's1', title: 'Ambiance Studio · Afro-Trap Beat (Original)', duration: '1:18' },
-  { id: 's2', title: 'Abidjan Vibe · Coupé-Décalé Mix', duration: '1:05' },
-  { id: 's3', title: 'Nuit Urbaine · Drill Instrumental', duration: '1:24' },
-  { id: 's4', title: 'Énergie · Rythme Pop', duration: '1:42' },
-  { id: 's5', title: 'Dakar Freestyle · Afro House Rhythm', duration: '1:12' },
-];
+export const SOUND_LIBRARY: Array<{ id: string; title: string; duration: string }> = [];
 
 export const DEFAULT_USER_PROFILE: UserProfile = {
   registered: false,

@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { ArrowLeft, Check, Search, X } from 'lucide-react';
 import { EligibleCountryCode } from '../types/nexora';
-import { ALL_COUNTRIES, ELIGIBLE_COUNTRIES, isMonetizationEligibleCountry } from '../data/countriesAndPayments';
+import { ALL_COUNTRIES } from '../data/countriesAndPayments';
 import { useBackHandler } from '../utils/backNavigation';
 
 interface CountryPickerSheetProps {
@@ -20,7 +20,6 @@ export function CountryPickerSheet({
   onClose,
 }: CountryPickerSheetProps) {
   const [query, setQuery] = useState('');
-  const [filterMode, setFilterMode] = useState<'all' | 'monetized'>('all');
   const listRef = useRef<HTMLDivElement | null>(null);
   const sectionRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
@@ -31,7 +30,7 @@ export function CountryPickerSheet({
     [selectedCode]
   );
 
-  const sourceList = filterMode === 'monetized' ? ELIGIBLE_COUNTRIES : ALL_COUNTRIES;
+  const sourceList = ALL_COUNTRIES;
 
   const grouped = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -118,29 +117,8 @@ export function CountryPickerSheet({
             </button>
           )}
         </div>
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => setFilterMode('all')}
-            className={`h-8 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-              filterMode === 'all'
-                ? 'bg-neutral-950 text-white'
-                : 'bg-[#F1F1F2] text-neutral-700 hover:bg-neutral-200'
-            }`}
-          >
-            Tous les pays ({ALL_COUNTRIES.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setFilterMode('monetized')}
-            className={`h-8 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-              filterMode === 'monetized'
-                ? 'bg-[#FE2C55] text-white'
-                : 'bg-[#F1F1F2] text-neutral-700 hover:bg-neutral-200'
-            }`}
-          >
-            Monétisation ({ELIGIBLE_COUNTRIES.length})
-          </button>
+        <div className="text-xs font-semibold text-neutral-600">
+          Tous les pays ouverts ({ALL_COUNTRIES.length}) · Monétisation + Cadeaux LIVE
         </div>
       </div>
 
@@ -168,10 +146,8 @@ export function CountryPickerSheet({
                     {selectedCountry.dialCode}
                   </span>
                 </span>
-                <span className="text-[11px] font-medium text-neutral-500 mt-0.5 block">
-                  {isMonetizationEligibleCountry(selectedCountry.code)
-                    ? 'Monétisation vidéos + Cadeaux LIVE'
-                    : 'Gains via LIVE uniquement'}
+                <span className="text-[11px] font-medium text-emerald-700 mt-0.5 block">
+                  Monétisation vidéos + Cadeaux LIVE
                 </span>
               </span>
               <Check className="w-5 h-5 text-[#FE2C55] stroke-[2.5] shrink-0" />
@@ -196,7 +172,6 @@ export function CountryPickerSheet({
                 <div>
                   {group.items.map((country) => {
                     const isSelected = country.code === selectedCode;
-                    const eligible = isMonetizationEligibleCountry(country.code);
                     return (
                       <button
                         key={country.code}
@@ -216,12 +191,8 @@ export function CountryPickerSheet({
                               {country.dialCode}
                             </span>
                           </span>
-                          <span
-                            className={`text-[11px] mt-0.5 block ${
-                              eligible ? 'text-emerald-700 font-medium' : 'text-neutral-400'
-                            }`}
-                          >
-                            {eligible ? 'Monétisation + LIVE' : 'LIVE uniquement'}
+                          <span className="text-[11px] mt-0.5 block text-emerald-700 font-medium">
+                            Monétisation + LIVE
                           </span>
                         </span>
                         {isSelected && (

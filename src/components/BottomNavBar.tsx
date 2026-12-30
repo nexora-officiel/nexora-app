@@ -1,5 +1,4 @@
 import React from 'react';
-import { Wallet } from 'lucide-react';
 import { AppTab } from '../types/nexora';
 import {
   TTCreatePlusIcon,
@@ -24,7 +23,6 @@ export function BottomNavBar({
   unreadMessagesCount,
   hasNewFriendActivity = false,
   isDarkTheme,
-  isOwner = false,
 }: BottomNavBarProps) {
   const badgeText = unreadMessagesCount > 99 ? '99+' : String(unreadMessagesCount);
 
@@ -90,43 +88,22 @@ export function BottomNavBar({
         </button>
 
         <div className="flex items-center justify-center">
-          {isOwner ? (
-            <button
-              type="button"
-              onClick={() => onSelectTab('owner_earnings')}
-              aria-label="Paiements et Gains"
-              className={tabClass(
-                activeTab === 'owner_earnings' || activeTab === 'owner_connect'
-              )}
+          <button
+            type="button"
+            onClick={() => onSelectTab('create')}
+            aria-label="Publier une vidéo"
+            className="relative w-[49px] h-[30px] flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
+          >
+            <span className="absolute left-0 w-[39px] h-[30px] rounded-[11px] bg-[#25F4EE]" />
+            <span className="absolute right-0 w-[39px] h-[30px] rounded-[11px] bg-[#FE2C55]" />
+            <span
+              className={`relative z-10 w-[39px] h-[30px] rounded-[10px] flex items-center justify-center shadow-xs ${
+                isDarkTheme ? 'bg-white text-black' : 'bg-neutral-950 text-white'
+              }`}
             >
-              <Wallet
-                className="w-[21px] h-[21px]"
-                strokeWidth={
-                  activeTab === 'owner_earnings' || activeTab === 'owner_connect' ? 2.4 : 1.8
-                }
-              />
-              <span className="text-[10.5px] leading-none tracking-tight whitespace-nowrap">
-                Paiements
-              </span>
-            </button>
-          ) : (
-            <button
-              type="button"
-              onClick={() => onSelectTab('create')}
-              aria-label="Publier une vidéo"
-              className="relative w-[49px] h-[30px] flex items-center justify-center cursor-pointer active:scale-95 transition-transform"
-            >
-              <span className="absolute left-0 w-[39px] h-[30px] rounded-[11px] bg-[#25F4EE]" />
-              <span className="absolute right-0 w-[39px] h-[30px] rounded-[11px] bg-[#FE2C55]" />
-              <span
-                className={`relative z-10 w-[39px] h-[30px] rounded-[10px] flex items-center justify-center shadow-xs ${
-                  isDarkTheme ? 'bg-white text-black' : 'bg-neutral-950 text-white'
-                }`}
-              >
-                <TTCreatePlusIcon className="w-[18px] h-[18px]" />
-              </span>
-            </button>
-          )}
+              <TTCreatePlusIcon className="w-[18px] h-[18px]" />
+            </span>
+          </button>
         </div>
 
         <button

@@ -1,6 +1,9 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
+  Check,
   Home,
+  Loader2,
   MessageCircle,
   Plus,
   Settings,
@@ -9,6 +12,7 @@ import {
   User,
   Users,
   Wallet,
+  X,
 } from 'lucide-react';
 import {
   AppNotification,
@@ -28,6 +32,7 @@ import {
   OwnerConfig,
   OwnerLedgerState,
   OwnerRevenueCategory,
+  SoundTrack,
   StoryItem,
   UserProfile,
   UserRole,
@@ -45,8 +50,10 @@ import { RegistrationModal } from './components/RegistrationModal';
 import { BottomNavBar } from './components/BottomNavBar';
 import { HomeFeedView } from './components/HomeFeedView';
 import type { StudioPanel } from './components/StudioView';
+import type { BackgroundPublishJob } from './components/CreateView';
 import type { ProfileSubTab } from './components/ProfileView';
 import type { CheckoutResult } from './components/UserPaymentModal';
+import { CoinsWalletModal, type CoinsModalTab } from './components/CoinsWalletModal';
 import { NexoraAvatarCrest, NexoraWordmark, VerifiedBadge } from './components/NexoraLogo';
 import {
   AndroidDirectInstallBanner,
@@ -63,6 +70,7 @@ import {
   onAuthTokenChange,
   readJsonResponse,
   setAuthToken,
+  uploadMediaWithProgress,
 } from './utils/apiClient';
 import { useLiveSocket } from './hooks/useLiveSocket';
 import { useNetworkProfile } from './hooks/useNetworkProfile';
@@ -160,13 +168,22 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   allowVideoDownloads: true,
   commentsAudience: 'everyone',
   messagesAudience: 'everyone',
+  duetAudience: 'everyone',
+  stitchAudience: 'everyone',
+  mentionsAudience: 'everyone',
+  likedVideosVisibility: 'everyone',
+  followingListVisibility: 'everyone',
   autoPlayVideos: true,
+  autoScroll: false,
+  showCaptions: false,
+  filteredKeywords: [],
   dataSaver: false,
   lowBandwidthMode: false,
   videoQuality: 'auto',
   smartCacheEnabled: true,
   preloadMode: 'smart',
   appLanguage: 'fr',
+  darkMode: true,
   screenTimeLimitMin: 0,
   notifications: {
     likes: true,
@@ -228,6 +245,13 @@ export default function App() {
     );
   });
   const [threads, setThreads] = useState<MessageThread[]>(INITIAL_MESSAGES);
+  const [backgroundUpload, setBackgroundUpload] = useState<{
+    id: string;
+    status: 'uploading' | 'processing' | 'done' | 'error';
+    progress: number;
+    label: string;
+  } | null>(null);
+  const bgUploadClearTimerRef = useRef<number | null>(null);
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [ownerLedger, setOwnerLedger] = useState<OwnerLedgerState>(DEFAULT_OWNER_LEDGER);
   const [creatorLedger, setCreatorLedger] = useState<CreatorEarningsState>(() =>
@@ -258,6 +282,7 @@ export default function App() {
         ...(loaded.notifications || {}),
       },
       blockedHandles: Array.isArray(loaded.blockedHandles) ? loaded.blockedHandles : [],
+      filteredKeywords: Array.isArray(loaded.filteredKeywords) ? loaded.filteredKeywords : [],
     };
   });
   const [homeFeedTab, setHomeFeedTab] = useState<HomeFeedTab>('Pour toi');
@@ -274,11 +299,23 @@ export default function App() {
   const [initialThreadId, setInitialThreadId] = useState<string | null>(null);
   const [storyViewerIndex, setStoryViewerIndex] = useState<number | null>(null);
   const [createInitialMode, setCreateInitialMode] = useState<CreateMode>('CAMÉRA');
+  const [createInitialSound, setCreateInitialSound] = useState<SoundTrack | null>(null);
+  const [createInitialHashtag, setCreateInitialHashtag] = useState<string | null>(null);
   const [activeDraft, setActiveDraft] = useState<DraftPost | null>(null);
   const [duetSource, setDuetSource] = useState<{
     mode: 'duo' | 'collage';
     video: VideoPost;
   } | null>(null);
+  const [replyCommentTarget, setReplyCommentTarget] = useState<{
+    commentId: string;
+    authorHandle: string;
+    text: string;
+  } | null>(null);
+  const [coinsModalState, setCoinsModalState] = useState<{
+    open: boolean;
+    tab: CoinsModalTab;
+    promoteVideoId: string | null;
+  }>({ open: false, tab: 'coins', promoteVideoId: null });
   const [accountModalOpen, setAccountModalOpen] = useState(false);
   const [paymentToast, setPaymentToast] = useState<{
     type: 'success' | 'error';
@@ -467,13 +504,60 @@ export default function App() {
     } catch {
       // Ignore quota errors
     }
-  }, [settings]);
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.theme = settings.darkMode ? 'dark' : 'light';
+    }
+    if (!isAuthenticated) return;
+    const t = window.setTimeout(() => {
+      void apiFetch('/api/auth/settings', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ settings }),
+      }).catch(() => {});
+    }, 600);
+    return () => window.clearTimeout(t);
+  }, [settings, isAuthenticated]);
+
+  // Pull server-persisted settings when user logs in on a new phone/device
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    let cancelled = false;
+    void apiFetch('/api/auth/settings')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data: { settings?: Partial<AppSettings> | null } | null) => {
+        if (cancelled || !data?.settings || typeof data.settings !== 'object') return;
+        const srv = data.settings;
+        setSettings((prev) => ({
+          ...prev,
+          ...srv,
+          notifications: {
+            ...prev.notifications,
+            ...(srv.notifications || {}),
+          },
+          blockedHandles: Array.isArray(srv.blockedHandles)
+            ? srv.blockedHandles
+            : prev.blockedHandles,
+          filteredKeywords: Array.isArray(srv.filteredKeywords)
+            ? srv.filteredKeywords
+            : prev.filteredKeywords,
+        }));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated]);
 
   // Strip heavy base64 blobs AND private/friends videos from shared localStorage cache
   useEffect(() => {
     try {
       const compactVideos = videos
-        .filter((v) => !v.visibility || v.visibility === 'everyone')
+        .filter(
+          (v) =>
+            (!v.visibility || v.visibility === 'everyone') &&
+            !v.isHiddenByAdmin &&
+            Boolean(v.videoUrl || v.imageUrl)
+        )
         .map((v) => ({
           ...v,
           videoDataUrl: undefined,
@@ -966,6 +1050,7 @@ export default function App() {
   const activeCountry = getCountryByCode(profile.countryCode);
 
   const isDarkScreen =
+    Boolean(settings.darkMode) ||
     (activeTab === 'home' &&
       homeFeedTab !== 'Paris' &&
       homeFeedTab !== 'Explorer' &&
@@ -1082,6 +1167,15 @@ export default function App() {
     }
     setProfile(DEFAULT_USER_PROFILE);
     setAccountModalOpen(true);
+  };
+
+  const handleDeleteAccount = async () => {
+    const res = await authFetchWithRetry('/api/auth/account', {
+      method: 'DELETE',
+    });
+    if (res.res?.ok) {
+      await handleLogout();
+    }
   };
 
   const openStudioVideoAnalytics = (videoId: string) => {
@@ -1577,9 +1671,15 @@ export default function App() {
           ? v
           : {
               ...v,
-              comments: v.comments.map((c) =>
-                c.id === commentId ? { ...c, likes: (c.likes || 0) + 1 } : c
-              ),
+              comments: v.comments.map((c) => {
+                if (c.id !== commentId) return c;
+                const willLike = !c.isLiked;
+                return {
+                  ...c,
+                  isLiked: willLike,
+                  likes: Math.max(0, (c.likes || 0) + (willLike ? 1 : -1)),
+                };
+              }),
             }
       )
     );
@@ -1700,6 +1800,11 @@ export default function App() {
     description: string;
     hashtags?: string[];
     musicTitle: string;
+    soundId?: string;
+    soundUrl?: string;
+    originalVolume?: number;
+    musicVolume?: number;
+    voiceoverVolume?: number;
     imageUrl?: string;
     videoUrl?: string;
     thumbnailUrl?: string;
@@ -1721,6 +1826,20 @@ export default function App() {
     locationLabel?: string;
     externalLink?: string;
     isSponsored?: boolean;
+    replyToComment?: {
+      commentId: string;
+      authorHandle: string;
+      text: string;
+    };
+    autoCaptions?: string;
+    poll?: {
+      question: string;
+      options: string[];
+      votes: number[];
+    };
+    questionSticker?: {
+      prompt: string;
+    };
     durationSec: number;
   }): Promise<{ ok: boolean; error?: string }> => {
     const hasToken = isAuthenticated || Boolean(getAuthToken());
@@ -1760,6 +1879,10 @@ export default function App() {
       locationLabel: payload.locationLabel,
       externalLink: payload.externalLink,
       isSponsored: payload.isSponsored,
+      replyToComment: payload.replyToComment,
+      autoCaptions: payload.autoCaptions,
+      poll: payload.poll,
+      questionSticker: payload.questionSticker,
       durationSec: payload.durationSec,
       categories:
         payload.mode === 'LIVE'
@@ -1767,6 +1890,11 @@ export default function App() {
           : ['Pour toi', 'Communauté', 'Suivis'],
       description: payload.description,
       musicTitle: payload.musicTitle,
+      soundId: payload.soundId,
+      soundUrl: payload.soundUrl,
+      originalVolume: payload.originalVolume,
+      musicVolume: payload.musicVolume,
+      voiceoverVolume: payload.voiceoverVolume,
     });
     const { res, refreshed: publishRefreshed } = await authFetchWithRetry('/api/feed', {
       method: 'POST',
@@ -1936,7 +2064,245 @@ export default function App() {
     setDrafts((prev) => prev.filter((d) => d.id !== draftId));
   };
 
-  const handleSendMessage = (threadId: string, text: string) => {
+  const handleQueueBackgroundPublish = (job: BackgroundPublishJob) => {
+    const jobId = `bg-${Date.now()}`;
+    if (bgUploadClearTimerRef.current !== null) {
+      window.clearTimeout(bgUploadClearTimerRef.current);
+      bgUploadClearTimerRef.current = null;
+    }
+
+    // 1. Return immediately to Accueil — zero blocking!
+    setActiveDraft(null);
+    setDuetSource(null);
+    setCreateInitialSound(null);
+    setCreateInitialHashtag(null);
+    setCreateInitialMode('CAMÉRA');
+    setHomeFeedTab('Pour toi');
+    setActiveTab('home');
+
+    setBackgroundUpload({
+      id: jobId,
+      status: 'uploading',
+      progress: Math.max(5, Math.min(95, job.initialProgress ?? 8)),
+      label: 'Publication en cours...',
+    });
+
+    const saveAsDraftOnFailure = (
+      resolvedVideoUrl?: string,
+      resolvedImageUrl?: string
+    ) => {
+      handleSaveDraft({
+        mode: job.mode,
+        description: job.description,
+        musicTitle: job.musicTitle,
+        textOverlay: job.textOverlay,
+        filterCss: job.filterCss,
+        videoUrl: resolvedVideoUrl,
+        imageUrl: resolvedImageUrl,
+        stickers: job.stickers,
+        visibility: job.visibility,
+        allowComments: job.allowComments,
+        allowDuet: job.allowDuet,
+        allowStitch: job.allowStitch,
+        durationSec: job.durationSec,
+      });
+      setBackgroundUpload({
+        id: jobId,
+        status: 'error',
+        progress: 0,
+        label: 'Connexion coupée · Enregistrée dans Brouillons',
+      });
+      bgUploadClearTimerRef.current = window.setTimeout(() => {
+        setBackgroundUpload((cur) => (cur?.id === jobId ? null : cur));
+      }, 6000);
+    };
+
+    void (async () => {
+      let finalVideoUrl = job.videoUrl;
+      let finalImageUrl = job.imageUrl;
+      let finalThumbnailUrl = job.thumbnailUrl;
+      let finalWidth = job.videoWidth;
+      let finalHeight = job.videoHeight;
+      let finalDuration = job.durationSec;
+
+      try {
+        // Subscribe to real-time upload ticks even after CreateView unmounts
+        job.attachProgressListener?.((pct) => {
+          setBackgroundUpload((cur) =>
+            cur && cur.id === jobId && cur.status === 'uploading'
+              ? { ...cur, progress: Math.max(cur.progress, Math.min(94, pct)) }
+              : cur
+          );
+        });
+
+        // Await already-running upload from CreateView if still in flight
+        if (!finalVideoUrl && !finalImageUrl && job.activeUploadPromise) {
+          const res = await job.activeUploadPromise;
+          if (!res?.ok || !res.url) {
+            saveAsDraftOnFailure(finalVideoUrl, finalImageUrl);
+            return;
+          }
+          if (res.mediaType === 'video') {
+            finalVideoUrl = res.url;
+          } else {
+            finalImageUrl = res.url;
+          }
+          if (res.thumbnailUrl) finalThumbnailUrl = res.thumbnailUrl;
+          if (res.width) finalWidth = res.width;
+          if (res.height) finalHeight = res.height;
+          if (res.durationSec && res.durationSec > 0) finalDuration = res.durationSec;
+        } else if (!finalVideoUrl && !finalImageUrl && job.rawBlob && job.rawContentType) {
+          // Fallback: start upload right here in the background if not started yet
+          const isVideo = job.rawContentType.startsWith('video/');
+          const uploadRes = await uploadMediaWithProgress(
+            job.rawBlob,
+            job.rawContentType,
+            (pct) => {
+              setBackgroundUpload((cur) =>
+                cur && cur.id === jobId && cur.status === 'uploading'
+                  ? { ...cur, progress: Math.max(cur.progress, Math.min(94, pct)) }
+                  : cur
+              );
+            },
+            { bucket: isVideo ? 'videos' : 'thumbnails' }
+          );
+          if (!uploadRes.ok || !uploadRes.data?.url) {
+            saveAsDraftOnFailure(finalVideoUrl, finalImageUrl);
+            return;
+          }
+          if (uploadRes.data.mediaType === 'video') {
+            finalVideoUrl = uploadRes.data.url;
+          } else {
+            finalImageUrl = uploadRes.data.url;
+          }
+          if (uploadRes.data.thumbnailUrl) finalThumbnailUrl = uploadRes.data.thumbnailUrl;
+          if (uploadRes.data.width) finalWidth = uploadRes.data.width;
+          if (uploadRes.data.height) finalHeight = uploadRes.data.height;
+          if (uploadRes.data.durationSec && uploadRes.data.durationSec > 0) {
+            finalDuration = uploadRes.data.durationSec;
+          }
+        }
+
+        // Optional server FFmpeg processing (trim, music mix, voiceover, Duo/Collage, speed)
+        if (finalVideoUrl && job.studioProcessPayload) {
+          setBackgroundUpload({
+            id: jobId,
+            status: 'processing',
+            progress: 94,
+            label: 'Publication en cours...',
+          });
+          const p = job.studioProcessPayload;
+          const procRes = await apiFetch('/api/studio/process', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              clips: [
+                {
+                  url: finalVideoUrl,
+                  trimStart: p.isTrimmed ? p.trimStart : 0,
+                  trimEnd: p.isTrimmed ? p.trimEnd : undefined,
+                },
+                ...p.extraClips,
+              ],
+              speed: p.speed,
+              originalVolume: p.originalVolume,
+              musicUrl: p.musicUrl,
+              musicVolume: p.musicVolume,
+              voiceoverUrl: p.voiceoverUrl,
+              voiceoverVolume: p.voiceoverVolume,
+              duetMode: p.duetMode,
+              duetVideoUrl: p.duetVideoUrl,
+            }),
+          });
+          const procData = (await procRes.json().catch(() => ({}))) as {
+            url?: string;
+            thumbnailUrl?: string;
+            durationSec?: number;
+            width?: number;
+            height?: number;
+          };
+          if (!procRes.ok || !procData.url) {
+            saveAsDraftOnFailure(finalVideoUrl, finalImageUrl);
+            return;
+          }
+          finalVideoUrl = procData.url;
+          if (procData.thumbnailUrl) finalThumbnailUrl = procData.thumbnailUrl;
+          if (procData.durationSec && procData.durationSec > 0) finalDuration = procData.durationSec;
+          if (procData.width && procData.width > 0) finalWidth = procData.width;
+          if (procData.height && procData.height > 0) finalHeight = procData.height;
+        }
+
+        setBackgroundUpload({
+          id: jobId,
+          status: 'processing',
+          progress: 98,
+          label: 'Publication en cours...',
+        });
+
+        const result = await handlePublishPost({
+          mode: job.mode,
+          title: job.title,
+          description: job.description,
+          hashtags: job.hashtags,
+          musicTitle: job.musicTitle,
+          soundId: job.soundId,
+          soundUrl: job.soundUrl,
+          originalVolume: job.originalVolume,
+          musicVolume: job.musicVolume,
+          voiceoverVolume: job.voiceoverVolume,
+          imageUrl: finalImageUrl,
+          videoUrl: finalVideoUrl,
+          thumbnailUrl: finalThumbnailUrl,
+          videoWidth: finalWidth,
+          videoHeight: finalHeight,
+          svgMarkup: job.svgMarkup,
+          textOverlay: job.textOverlay,
+          filterCss: job.filterCss,
+          templateLabel: job.templateLabel,
+          stickers: job.stickers,
+          playbackSpeed: job.playbackSpeed,
+          visibility: job.visibility,
+          allowComments: job.allowComments,
+          allowDuet: job.allowDuet,
+          allowStitch: job.allowStitch,
+          coverLabel: job.coverLabel,
+          effectLabel: job.effectLabel,
+          duetFromHandle: job.duetFromHandle,
+          locationLabel: job.locationLabel,
+          externalLink: job.externalLink,
+          isSponsored: job.isSponsored,
+          replyToComment: job.replyToComment,
+          autoCaptions: job.autoCaptions,
+          poll: job.poll,
+          questionSticker: job.questionSticker,
+          durationSec: finalDuration,
+        });
+
+        if (!result.ok) {
+          saveAsDraftOnFailure(finalVideoUrl, finalImageUrl);
+          return;
+        }
+
+        setBackgroundUpload({
+          id: jobId,
+          status: 'done',
+          progress: 100,
+          label: 'Vidéo publiée',
+        });
+        bgUploadClearTimerRef.current = window.setTimeout(() => {
+          setBackgroundUpload((cur) => (cur?.id === jobId ? null : cur));
+        }, 3500);
+      } catch {
+        saveAsDraftOnFailure(finalVideoUrl, finalImageUrl);
+      }
+    })();
+  };
+
+  const handleSendMessage = (
+    threadId: string,
+    text: string,
+    replyTo?: { id: string; text: string }
+  ) => {
     const sendNow = () => {
       const now = new Date();
       const timeLabel = `${String(now.getHours()).padStart(2, '0')}:${String(
@@ -1951,7 +2317,13 @@ export default function App() {
                 timeAgo: 'à l’instant',
                 messages: [
                   ...t.messages,
-                  { id: `m-${Date.now()}`, sender: 'me', text, time: timeLabel },
+                  {
+                    id: `m-${Date.now()}`,
+                    sender: 'me',
+                    text,
+                    time: timeLabel,
+                    ...(replyTo ? { replyToId: replyTo.id, replyToText: replyTo.text } : {}),
+                  },
                 ],
               }
             : t
@@ -1960,9 +2332,15 @@ export default function App() {
       void authFetchWithRetry(`/api/messages/${encodeURIComponent(threadId)}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ text }),
-      }).then(({ res, refreshed }) => {
-        if (res?.status === 401) {
+        body: JSON.stringify({
+          text,
+          ...(replyTo ? { replyToId: replyTo.id, replyToText: replyTo.text } : {}),
+        }),
+      }).then(async ({ res, refreshed }) => {
+        if (res?.ok) {
+          const updated = (await res.json().catch(() => null)) as MessageThread[] | null;
+          if (Array.isArray(updated)) setThreads(updated);
+        } else if (res?.status === 401) {
           if (refreshed && !refreshed.networkError && !refreshed.isProxyRedirect && !refreshed.authenticated) {
             setIsAuthenticated(false);
           }
@@ -2443,6 +2821,54 @@ export default function App() {
         </div>
       </aside>
 
+      {/* Sleek non-blocking TikTok-style background publish bar at the top of Accueil */}
+      {backgroundUpload && (
+        <div className="fixed top-[calc(max(0.5rem,env(safe-area-inset-top))+44px)] left-1/2 -translate-x-1/2 z-[60] w-[calc(100%-1.5rem)] max-w-md pointer-events-none">
+          <div className="pointer-events-auto relative overflow-hidden rounded-xl bg-black/90 backdrop-blur-md border border-white/15 px-3.5 py-2.5 shadow-xl">
+            <div className="flex items-center justify-between gap-2 text-xs font-semibold text-white">
+              <span className="inline-flex items-center gap-2 min-w-0 truncate">
+                {backgroundUpload.status === 'done' ? (
+                  <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                ) : backgroundUpload.status === 'error' ? (
+                  <AlertCircle className="w-4 h-4 text-[#FE2C55] shrink-0" />
+                ) : (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[#FE2C55] shrink-0" />
+                )}
+                <span className="truncate">{backgroundUpload.label}</span>
+              </span>
+              {backgroundUpload.status === 'error' ? (
+                <button
+                  type="button"
+                  onClick={() => setBackgroundUpload(null)}
+                  aria-label="Fermer"
+                  className="w-5 h-5 rounded-full hover:bg-white/15 flex items-center justify-center text-neutral-300 shrink-0 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <span
+                  className={`tabular-nums shrink-0 ${
+                    backgroundUpload.status === 'done' ? 'text-emerald-400' : 'text-[#FE2C55]'
+                  }`}
+                >
+                  {backgroundUpload.progress} %
+                </span>
+              )}
+            </div>
+            {backgroundUpload.status !== 'error' && (
+              <div className="mt-1.5 h-1 rounded-full bg-white/15 overflow-hidden">
+                <div
+                  className={`h-full rounded-full transition-all duration-200 ${
+                    backgroundUpload.status === 'done' ? 'bg-emerald-400' : 'bg-[#FE2C55]'
+                  }`}
+                  style={{ width: `${Math.max(4, backgroundUpload.progress)}%` }}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Main Content Stage */}
       <main className="flex-1 min-w-0">
         {(activeTab === 'home' || activeTab === 'friends') && (
@@ -2509,9 +2935,27 @@ export default function App() {
             onRequireAuth={() => setAccountModalOpen(true)}
             onViewVideo={handleViewVideo}
             onOpenVideoAnalytics={openStudioVideoAnalytics}
+            onReplyCommentWithVideo={(comment) => {
+              if (!isAuthenticated) {
+                setAccountModalOpen(true);
+                return;
+              }
+              setReplyCommentTarget(comment);
+              setCreateInitialMode('CAMÉRA');
+              setActiveTab('create');
+            }}
+            onPromoteVideo={(videoId) => {
+              setCoinsModalState({ open: true, tab: 'promote', promoteVideoId: videoId });
+            }}
+            onVideoUpdated={(updated) => {
+              setVideos((prev) => prev.map((v) => (v.id === updated.id ? updated : v)));
+            }}
             blockedHandles={settings.blockedHandles}
             onBlockHandle={handleBlockHandle}
             autoPlayVideos={settings.autoPlayVideos}
+            autoScroll={settings.autoScroll}
+            showCaptions={settings.showCaptions}
+            filteredKeywords={settings.filteredKeywords}
             dataSaver={settings.dataSaver}
             lowBandwidthMode={settings.lowBandwidthMode}
             videoQuality={settings.videoQuality}
@@ -2526,11 +2970,37 @@ export default function App() {
             onToggleLowBandwidth={(enabled) =>
               setSettings((prev) => ({ ...prev, lowBandwidthMode: enabled }))
             }
+            onToggleAutoScroll={(enabled) =>
+              setSettings((prev) => ({ ...prev, autoScroll: enabled }))
+            }
+            onToggleCaptions={(enabled) =>
+              setSettings((prev) => ({ ...prev, showCaptions: enabled }))
+            }
             onReportStall={reportStall}
             onOpenCreate={() => {
               setOpenedFromProfile(false);
               setActiveDraft(null);
               setDuetSource(null);
+              setCreateInitialSound(null);
+              setCreateInitialHashtag(null);
+              setCreateInitialMode('CAMÉRA');
+              setActiveTab('create');
+            }}
+            onUseSound={(sound) => {
+              setOpenedFromProfile(false);
+              setActiveDraft(null);
+              setDuetSource(null);
+              setCreateInitialHashtag(null);
+              setCreateInitialSound(sound);
+              setCreateInitialMode('CAMÉRA');
+              setActiveTab('create');
+            }}
+            onCreateWithHashtag={(tag) => {
+              setOpenedFromProfile(false);
+              setActiveDraft(null);
+              setDuetSource(null);
+              setCreateInitialSound(null);
+              setCreateInitialHashtag(tag);
               setCreateInitialMode('CAMÉRA');
               setActiveTab('create');
             }}
@@ -2562,6 +3032,9 @@ export default function App() {
               onOpenAdmin={() => setActiveTab('admin')}
               onOpenCreatorEarnings={() => setActiveTab('creator_earnings')}
               onOpenSettings={() => setActiveTab('settings')}
+              onOpenCoinsModal={(tab) =>
+                setCoinsModalState({ open: true, tab, promoteVideoId: null })
+              }
               initialSubTab={profileInitialSubTab}
               onConsumeInitialSubTab={() => setProfileInitialSubTab(undefined)}
               initialEditOpen={openEditProfileFromSettings}
@@ -2690,23 +3163,35 @@ export default function App() {
               drafts={drafts}
               initialDraft={activeDraft}
               initialMode={createInitialMode}
+              initialSound={createInitialSound}
+              onClearInitialSound={() => setCreateInitialSound(null)}
+              initialHashtag={createInitialHashtag}
+              onClearInitialHashtag={() => setCreateInitialHashtag(null)}
               duetSource={duetSource}
               onClearDuetSource={() => setDuetSource(null)}
+              initialReplyComment={replyCommentTarget}
+              onClearInitialReplyComment={() => setReplyCommentTarget(null)}
               currentUserAvatar={profile.avatarUrl}
               currentUserName={profile.displayName}
               currentUserHandle={profile.handle}
               currentUserVerified={profile.isVerified}
+              currentUserFollowers={profile.followersCount}
+              currentUserIsOwner={profile.role === 'owner'}
               suggestedHandles={people.map((p) => p.handle)}
               isAuthenticated={isAuthenticated}
               onRequireAuth={() => setAccountModalOpen(true)}
               onSessionExpired={() => setIsAuthenticated(false)}
               onStartLive={handleStartLive}
               onPublish={handlePublishPost}
+              onQueueBackgroundPublish={handleQueueBackgroundPublish}
               onPublishStory={handlePublishStory}
               onSaveDraft={handleSaveDraft}
               onLoadDraft={(d) => setActiveDraft(d)}
               onClose={() => {
                 setDuetSource(null);
+                setReplyCommentTarget(null);
+                setCreateInitialSound(null);
+                setCreateInitialHashtag(null);
                 setCreateInitialMode('CAMÉRA');
                 setActiveTab('home');
               }}
@@ -2726,6 +3211,21 @@ export default function App() {
               onOpenStory={openStoryById}
               onAddStoryClick={openAddStory}
               onSendMessage={handleSendMessage}
+              onReactMessage={(threadId, msgId, emoji) => {
+                void authFetchWithRetry(
+                  `/api/messages/${encodeURIComponent(threadId)}/${encodeURIComponent(msgId)}/react`,
+                  {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ emoji }),
+                  }
+                ).then(async ({ res }) => {
+                  if (res?.ok) {
+                    const updated = (await res.json().catch(() => null)) as MessageThread[] | null;
+                    if (Array.isArray(updated)) setThreads(updated);
+                  }
+                });
+              }}
               onMarkThreadRead={handleMarkThreadRead}
               onToggleFollowHandle={handleToggleFollowHandle}
               onToggleFriendHandle={handleToggleFriendHandle}
@@ -2824,6 +3324,7 @@ export default function App() {
               }
               onSwitchAccount={() => setAccountModalOpen(true)}
               onLogout={() => void handleLogout()}
+              onDeleteAccount={handleDeleteAccount}
             />
           )}
         </Suspense>
@@ -2976,13 +3477,40 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* First-Launch Registration / Account Switch Modal */}
-      {(!profile.registered || accountModalOpen) && (
+      {/* Coins, Recharge, Promote & Shop Modal */}
+      <CoinsWalletModal
+        open={coinsModalState.open}
+        initialTab={coinsModalState.tab}
+        initialPromoteVideoId={coinsModalState.promoteVideoId}
+        onClose={() => setCoinsModalState((prev) => ({ ...prev, open: false }))}
+        isAuthenticated={isAuthenticated}
+        currentUserHandle={profile.handle}
+        isOwner={profile.role === 'owner'}
+        myVideos={videos.filter(
+          (v) =>
+            v.authorHandle.toLowerCase() === profile.handle.toLowerCase() ||
+            profile.role === 'owner'
+        )}
+        onRequireAuth={() => setAccountModalOpen(true)}
+        onOpenSubscriptions={() =>
+          setUserPayModal({ open: true, category: 'subscriptions' })
+        }
+        onVideoPromoted={(videoId) => {
+          setVideos((prev) =>
+            prev.map((v) =>
+              v.id === videoId ? { ...v, isPromoted: true, isSponsored: true } : v
+            )
+          );
+        }}
+      />
+
+      {/* Optional Account Registration / Login Modal — never blocks watching videos on launch */}
+      {accountModalOpen && (
         <RegistrationModal
           initialDisplayName={profile.displayName}
           initialHandle={profile.handle}
           initialCountry={profile.countryCode}
-          allowClose={profile.registered}
+          allowClose={true}
           onClose={() => setAccountModalOpen(false)}
           onComplete={handleCompleteRegistration}
         />

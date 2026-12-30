@@ -40,7 +40,6 @@ import {
   Video,
   Wallet,
 } from 'lucide-react';
-import DOMPurify from 'dompurify';
 import {
   CreatorDirectoryItem,
   CreatorEarningsState,
@@ -72,7 +71,6 @@ export type StudioPanel =
   | 'content'
   | 'community'
   | 'monetization'
-  | 'shop'
   | 'subscription'
   | 'analytics'
   | 'studio_settings';
@@ -205,15 +203,6 @@ function VideoThumb({ video }: { video: VideoPost }) {
           preload="metadata"
           playsInline
           className="w-full h-full object-cover"
-        />
-      ) : video.svgMarkup ? (
-        <div
-          className="w-full h-full flex items-center justify-center bg-neutral-950 p-1"
-          dangerouslySetInnerHTML={{
-            __html: DOMPurify.sanitize(video.svgMarkup, {
-              USE_PROFILES: { svg: true },
-            }),
-          }}
         />
       ) : video.imageUrl ? (
         <img
@@ -621,15 +610,13 @@ export function StudioView({
             <h1 className="font-display font-bold text-[17px] text-neutral-950 truncate">
               {selectedVideo
                 ? 'Analyse de la vidéo'
-                : activePanel === 'shop'
-                  ? 'NEXORA Shop'
-                  : activePanel === 'content'
-                    ? 'Publications'
-                    : activePanel === 'community'
-                      ? 'Abonnés'
-                      : activePanel === 'monetization'
-                        ? 'Monétisation'
-                        : 'NEXORA Studio'}
+                : activePanel === 'content'
+                  ? 'Publications'
+                  : activePanel === 'community'
+                    ? 'Abonnés'
+                    : activePanel === 'monetization'
+                      ? 'Monétisation'
+                      : 'NEXORA Studio'}
             </h1>
 
             <button
@@ -671,9 +658,7 @@ export function StudioView({
           )}
 
           {/* Secondary Sub-nav when inside sub-panels */}
-          {!selectedVideo &&
-            activePanel !== 'overview' &&
-            activePanel !== 'shop' && (
+          {!selectedVideo && activePanel !== 'overview' && (
               <nav
                 aria-label="Navigation Studio"
                 className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-2.5"
@@ -1088,69 +1073,18 @@ export function StudioView({
                     <ChevronRight className="w-5 h-5 text-neutral-700" />
                   </button>
 
-                  {/* 2 Side-by-Side Colorful Feature Cards */}
-                  <div className="grid grid-cols-2 gap-3">
-                    <div className="rounded-2xl bg-[#FF6E8E] p-3.5 flex flex-col justify-between min-h-[178px]">
-                      <div className="space-y-1.5">
-                        <Music className="w-5 h-5 text-neutral-950" />
-                        <h3 className="font-display font-extrabold text-[15px] leading-tight text-neutral-950">
-                          Travailler avec les artistes
-                        </h3>
-                        <p className="text-[11px] text-neutral-900/80 leading-snug line-clamp-2">
-                          Crée des publications avec des sons et gagne des récompenses.
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={onOpenRewards}
-                        className="mt-3 w-full h-9 rounded-full bg-white text-neutral-950 text-xs font-bold cursor-pointer active:scale-[0.98]"
-                      >
-                        Participer
-                      </button>
-                    </div>
-
-                    <div className="rounded-2xl bg-[#F4E84A] p-3.5 flex flex-col justify-between min-h-[178px]">
-                      <div className="space-y-1.5">
-                        <Sparkles className="w-5 h-5 text-neutral-950" />
-                        <h3 className="font-display font-extrabold text-[15px] leading-tight text-neutral-950">
-                          Service+
-                        </h3>
-                        <p className="text-[11px] text-neutral-900/80 leading-snug line-clamp-2">
-                          Développe ta communauté et tes revenus créateur NEXORA.
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setActivePanel('monetization')}
-                        className="mt-3 w-full h-9 rounded-full bg-white text-neutral-950 text-xs font-bold cursor-pointer active:scale-[0.98]"
-                      >
-                        Participer
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Horizontal Scrollable Shortcut Icons */}
+                  {/* Real Global Monetization Shortcuts */}
                   <div className="flex items-start gap-3 overflow-x-auto no-scrollbar pt-1 pb-1">
                     {[
                       {
-                        label: 'Récompense LIVE',
-                        icon: Radio,
+                        label: 'Récompenses créateur',
+                        icon: Award,
                         onClick: onOpenRewards,
                       },
                       {
-                        label: 'Creator Marketplace',
-                        icon: Briefcase,
-                        onClick: () => setActivePanel('monetization'),
-                      },
-                      {
-                        label: 'Activités',
-                        icon: Calendar,
-                        onClick: () => setActivePanel('content'),
-                      },
-                      {
-                        label: 'Nexora Shop pour vendeurs',
-                        icon: Store,
-                        onClick: () => setActivePanel('shop'),
+                        label: 'Cadeaux LIVE',
+                        icon: Radio,
+                        onClick: onOpenRewards,
                       },
                       {
                         label: 'Abonnement',
@@ -1169,7 +1103,7 @@ export function StudioView({
                           key={item.label}
                           type="button"
                           onClick={item.onClick}
-                          className="w-20 shrink-0 flex flex-col items-center gap-1.5 text-center cursor-pointer"
+                          className="w-22 shrink-0 flex flex-col items-center gap-1.5 text-center cursor-pointer"
                         >
                           <span className="w-16 h-12 rounded-xl bg-neutral-100 hover:bg-neutral-200 flex items-center justify-center">
                             <Icon className="w-5 h-5 text-neutral-950" />
@@ -1873,27 +1807,6 @@ export function StudioView({
 
               <button
                 type="button"
-                onClick={() => setActivePanel('shop')}
-                className="w-full px-5 py-4 flex items-center justify-between gap-4 hover:bg-neutral-50 transition-colors text-left cursor-pointer"
-              >
-                <div className="flex items-center gap-3.5">
-                  <div className="w-10 h-10 rounded-xl bg-neutral-100 text-neutral-900 flex items-center justify-center shrink-0">
-                    <ShoppingBag className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="font-semibold text-sm text-neutral-950">
-                      NEXORA Shop
-                    </div>
-                    <div className="text-xs text-neutral-500">
-                      Boutique équipement football &amp; commissions créateur
-                    </div>
-                  </div>
-                </div>
-                <ChevronRight className="w-5 h-5 text-neutral-400 shrink-0" />
-              </button>
-
-              <button
-                type="button"
                 onClick={() => setActivePanel('subscription')}
                 className="w-full px-5 py-4 flex items-center justify-between gap-4 hover:bg-neutral-50 transition-colors text-left cursor-pointer"
               >
@@ -2058,7 +1971,7 @@ export function StudioView({
                 </div>
               </div>
               <div className="bg-white rounded-2xl border border-neutral-200 p-4">
-                <div className="text-xs text-neutral-500 font-medium">Suivis</div>
+                <div className="text-xs text-neutral-500 font-medium">Abonnements</div>
                 <div className="mt-1 font-display font-extrabold text-2xl font-mono-num text-neutral-950">
                   {formatCompact(Math.max(profile.followingCount, followingList.length))}
                 </div>
@@ -2392,73 +2305,7 @@ export function StudioView({
                 <ChevronRight className="w-5 h-5 text-neutral-400 shrink-0" />
               </button>
 
-              <button
-                type="button"
-                onClick={() => setActivePanel('shop')}
-                className="w-full px-5 py-4 flex items-center justify-between gap-4 hover:bg-neutral-50 text-left cursor-pointer"
-              >
-                <div className="flex items-center gap-3.5">
-                  <div className="w-10 h-10 rounded-xl bg-neutral-100 text-neutral-900 flex items-center justify-center shrink-0">
-                    <ShoppingBag className="w-5 h-5" />
-                  </div>
-                  <div>
-                    <div className="font-semibold text-sm text-neutral-950">
-                      NEXORA Shop
-                    </div>
-                    <div className="text-xs text-neutral-500">
-                      Ventes d&apos;équipement et commissions créateur
-                    </div>
-                  </div>
-                </div>
-                <ChevronRight className="w-5 h-5 text-neutral-400 shrink-0" />
-              </button>
             </section>
-          </div>
-        ) : activePanel === 'shop' ? (
-          <div className="bg-white rounded-2xl border border-neutral-200 p-5 space-y-4">
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <h2 className="font-display font-bold text-lg">NEXORA Shop</h2>
-                <p className="text-xs text-neutral-500">
-                  Tarifs en {country.currency} ({country.name})
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => onOpenUserPayModal('shop')}
-                className="px-3.5 py-2 rounded-xl bg-black text-white text-xs font-semibold cursor-pointer"
-              >
-                Acheter dans la boutique
-              </button>
-            </div>
-            <div className="grid sm:grid-cols-2 gap-3">
-              <button
-                type="button"
-                onClick={() => onOpenUserPayModal('shop')}
-                className="p-4 rounded-xl border border-neutral-200 hover:border-black flex items-center justify-between text-left cursor-pointer"
-              >
-                <div>
-                  <div className="font-semibold text-sm">Maillot NEXORA Édition Nuit</div>
-                  <div className="text-xs text-neutral-500 mt-0.5">Paiement direct propriétaire</div>
-                </div>
-                <div className="font-mono-num font-bold text-sm text-black">
-                  {formatLocalAmount(35, country)}
-                </div>
-              </button>
-              <button
-                type="button"
-                onClick={() => onOpenUserPayModal('shop')}
-                className="p-4 rounded-xl border border-neutral-200 hover:border-black flex items-center justify-between text-left cursor-pointer"
-              >
-                <div>
-                  <div className="font-semibold text-sm">Ballon Street Freestyle Pro</div>
-                  <div className="text-xs text-neutral-500 mt-0.5">Paiement direct propriétaire</div>
-                </div>
-                <div className="font-mono-num font-bold text-sm text-black">
-                  {formatLocalAmount(28, country)}
-                </div>
-              </button>
-            </div>
           </div>
         ) : (
           <div className="bg-white rounded-2xl border border-neutral-200 p-5 space-y-4">

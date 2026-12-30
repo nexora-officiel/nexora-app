@@ -1,27 +1,36 @@
 import React, { useEffect, useState } from 'react';
 import {
   ArrowLeft,
+  AtSign,
   Bell,
   Briefcase,
   Check,
   ChevronRight,
+  ChevronsUpDown,
   Clock,
+  Columns2,
   Download,
   Eye,
   FileText,
+  Filter,
   Globe,
   HardDrive,
+  Heart,
   HelpCircle,
+  History,
   Lock,
   LogIn,
   LogOut,
   MessageCircle,
+  Moon,
   PlayCircle,
+  RefreshCw,
   Share2,
   Shield,
   ShieldCheck,
   Smartphone,
   Sparkles,
+  Subtitles,
   Trash2,
   User,
   UserCheck,
@@ -64,6 +73,7 @@ interface SettingsPrivacyViewProps {
   onOpenConnectPayments?: () => void;
   onSwitchAccount: () => void;
   onLogout: () => void;
+  onDeleteAccount?: () => Promise<void> | void;
 }
 
 type SettingsSheet =
@@ -71,6 +81,8 @@ type SettingsSheet =
   | 'account_info'
   | 'notifications'
   | 'blocked'
+  | 'keywords'
+  | 'watch_history'
   | 'language'
   | 'screen_time'
   | 'help'
@@ -93,7 +105,7 @@ function ToggleSwitch({
       aria-label={label}
       onClick={() => onChange(!checked)}
       className={`relative w-11 h-6 rounded-full transition-colors shrink-0 cursor-pointer ${
-        checked ? 'bg-[#FE2C55]' : 'bg-neutral-300'
+        checked ? 'bg-[#FE2C55]' : 'bg-white/25'
       }`}
     >
       <span
@@ -119,6 +131,7 @@ export function SettingsPrivacyView({
   onOpenConnectPayments,
   onSwitchAccount,
   onLogout,
+  onDeleteAccount,
 }: SettingsPrivacyViewProps) {
   const [activeSheet, setActiveSheet] = useState<SettingsSheet>(null);
   const [cacheStatus, setCacheStatus] = useState<string>('Calcul...');
@@ -132,12 +145,68 @@ export function SettingsPrivacyView({
   });
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [confirmLogout, setConfirmLogout] = useState(false);
+  const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [deletingAccount, setDeletingAccount] = useState(false);
   const [countryPickerOpen, setCountryPickerOpen] = useState(false);
   const [newOwnerPwd, setNewOwnerPwd] = useState('');
   const [ownerPwdBusy, setOwnerPwdBusy] = useState(false);
+  const [keywordInput, setKeywordInput] = useState('');
+  const [watchHistory, setWatchHistory] = useState<
+    Array<{
+      id: string;
+      title: string;
+      authorHandle: string;
+      thumbnailUrl?: string;
+      watchedAt: number;
+    }>
+  >([]);
 
   const isOwner = profile.role === 'owner';
   const activeCountry = getCountryByCode(profile.countryCode);
+
+  useEffect(() => {
+    if (activeSheet !== 'watch_history') return;
+    try {
+      const raw = window.localStorage.getItem(
+        `nexora_watch_history_${profile.handle.toLowerCase()}`
+      );
+      const parsed = raw ? JSON.parse(raw) : [];
+      setWatchHistory(Array.isArray(parsed) ? parsed : []);
+    } catch {
+      setWatchHistory([]);
+    }
+  }, [activeSheet, profile.handle]);
+
+  const handleDownloadMyData = () => {
+    try {
+      const payload = {
+        exportedAt: new Date().toISOString(),
+        account: {
+          displayName: profile.displayName,
+          handle: profile.handle,
+          bio: profile.bio || '',
+          countryCode: profile.countryCode,
+          isProfessional: Boolean(profile.isProfessional),
+          isVerified: Boolean(profile.isVerified),
+        },
+        preferences: settings,
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], {
+        type: 'application/json',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `nexora-donnees-${profile.handle.replace(/^@/, '')}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+      showToast('Copie de vos données téléchargée.');
+    } catch {
+      showToast('Export indisponible sur cet appareil.');
+    }
+  };
 
   useEffect(() => {
     let mounted = true;
@@ -405,6 +474,23 @@ export function SettingsPrivacyView({
               </div>
               <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
             </button>
+
+            <button
+              type="button"
+              onClick={handleDownloadMyData}
+              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-neutral-50 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Download className="w-4 h-4 text-neutral-700 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold">Télécharger vos données</div>
+                  <div className="text-xs text-neutral-500">
+                    Obtenir une copie JSON de votre profil et préférences
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
+            </button>
           </div>
         </section>
 
@@ -538,6 +624,134 @@ export function SettingsPrivacyView({
               </select>
             </div>
 
+            <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <Columns2 className="w-4 h-4 text-neutral-700 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold">Duo</div>
+                  <div className="text-xs text-neutral-500">
+                    Qui peut créer un Duo avec vos vidéos
+                  </div>
+                </div>
+              </div>
+              <select
+                value={settings.duetAudience ?? 'everyone'}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    duetAudience: e.target.value as AppSettings['duetAudience'],
+                  })
+                }
+                aria-label="Qui peut faire un Duo"
+                className="h-9 px-2.5 rounded-xl bg-neutral-100 border border-neutral-200 text-xs font-semibold text-neutral-900 cursor-pointer"
+              >
+                <option value="everyone">Tout le monde</option>
+                <option value="friends">Amis</option>
+                <option value="off">Personne</option>
+              </select>
+            </div>
+
+            <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <Sparkles className="w-4 h-4 text-neutral-700 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold">Collage</div>
+                  <div className="text-xs text-neutral-500">
+                    Qui peut réutiliser des extraits de vos vidéos
+                  </div>
+                </div>
+              </div>
+              <select
+                value={settings.stitchAudience ?? 'everyone'}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    stitchAudience: e.target.value as AppSettings['stitchAudience'],
+                  })
+                }
+                aria-label="Qui peut faire un Collage"
+                className="h-9 px-2.5 rounded-xl bg-neutral-100 border border-neutral-200 text-xs font-semibold text-neutral-900 cursor-pointer"
+              >
+                <option value="everyone">Tout le monde</option>
+                <option value="friends">Amis</option>
+                <option value="off">Personne</option>
+              </select>
+            </div>
+
+            <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <AtSign className="w-4 h-4 text-neutral-700 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold">Mentions et identifications</div>
+                  <div className="text-xs text-neutral-500">
+                    Qui peut vous mentionner avec @
+                  </div>
+                </div>
+              </div>
+              <select
+                value={settings.mentionsAudience ?? 'everyone'}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    mentionsAudience: e.target.value as AppSettings['mentionsAudience'],
+                  })
+                }
+                aria-label="Qui peut vous mentionner"
+                className="h-9 px-2.5 rounded-xl bg-neutral-100 border border-neutral-200 text-xs font-semibold text-neutral-900 cursor-pointer"
+              >
+                <option value="everyone">Tout le monde</option>
+                <option value="friends">Amis</option>
+                <option value="off">Personne</option>
+              </select>
+            </div>
+
+            <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <Heart className="w-4 h-4 text-neutral-700 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold">Vidéos aimées</div>
+                  <div className="text-xs text-neutral-500">
+                    Qui peut voir la liste de vos j&apos;aime
+                  </div>
+                </div>
+              </div>
+              <select
+                value={settings.likedVideosVisibility ?? 'everyone'}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    likedVideosVisibility: e.target.value as AppSettings['likedVideosVisibility'],
+                  })
+                }
+                aria-label="Qui peut voir vos vidéos aimées"
+                className="h-9 px-2.5 rounded-xl bg-neutral-100 border border-neutral-200 text-xs font-semibold text-neutral-900 cursor-pointer"
+              >
+                <option value="everyone">Tout le monde</option>
+                <option value="only_me">Moi uniquement</option>
+              </select>
+            </div>
+
+            <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <Users className="w-4 h-4 text-neutral-700 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold">Liste d&apos;abonnements</div>
+                  <div className="text-xs text-neutral-500">
+                    Qui peut voir les comptes que vous suivez
+                  </div>
+                </div>
+              </div>
+              <select
+                value={settings.followingListVisibility ?? 'everyone'}
+                onChange={(e) =>
+                  onUpdateSettings({
+                    followingListVisibility: e.target.value as AppSettings['followingListVisibility'],
+                  })
+                }
+                aria-label="Qui peut voir vos abonnements"
+                className="h-9 px-2.5 rounded-xl bg-neutral-100 border border-neutral-200 text-xs font-semibold text-neutral-900 cursor-pointer"
+              >
+                <option value="everyone">Tout le monde</option>
+                <option value="only_me">Moi uniquement</option>
+              </select>
+            </div>
+
             <button
               type="button"
               onClick={() => setActiveSheet('blocked')}
@@ -589,6 +803,117 @@ export function SettingsPrivacyView({
                 label="Lecture automatique"
               />
             </div>
+
+            <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <ChevronsUpDown className="w-4 h-4 text-neutral-700 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold">Défilement automatique</div>
+                  <div className="text-xs text-neutral-500">
+                    Passer automatiquement à la vidéo suivante à la fin de la lecture
+                  </div>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={Boolean(settings.autoScroll)}
+                onChange={(v) => onUpdateSettings({ autoScroll: v })}
+                label="Défilement automatique"
+              />
+            </div>
+
+            <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <Moon className="w-4 h-4 text-neutral-700 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold">Mode sombre</div>
+                  <div className="text-xs text-neutral-500">
+                    Affichage sombre reposant pour les yeux
+                  </div>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={Boolean(settings.darkMode)}
+                onChange={(v) => {
+                  onUpdateSettings({ darkMode: v });
+                  showToast(v ? 'Mode sombre activé.' : 'Mode clair activé.');
+                }}
+                label="Mode sombre"
+              />
+            </div>
+
+            <div className="px-4 py-3.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <Subtitles className="w-4 h-4 text-neutral-700 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold">Sous-titres (CC)</div>
+                  <div className="text-xs text-neutral-500">
+                    Afficher les légendes accessibles par-dessus les vidéos
+                  </div>
+                </div>
+              </div>
+              <ToggleSwitch
+                checked={Boolean(settings.showCaptions)}
+                onChange={(v) => onUpdateSettings({ showCaptions: v })}
+                label="Sous-titres"
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setActiveSheet('keywords')}
+              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-neutral-50 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <Filter className="w-4 h-4 text-neutral-700 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold">Filtrer les mots-clés</div>
+                  <div className="text-xs text-neutral-500">
+                    Masquer les vidéos contenant certains mots dans votre fil
+                  </div>
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5 text-xs text-neutral-500 shrink-0">
+                <span>{(settings.filteredKeywords || []).length}</span>
+                <ChevronRight className="w-4 h-4 text-neutral-400" />
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                window.dispatchEvent(new Event('nexora:reset-feed-prefs'));
+                showToast('Fil Pour toi actualisé.');
+              }}
+              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-neutral-50 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <RefreshCw className="w-4 h-4 text-neutral-700 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold">Actualiser ton fil Pour toi</div>
+                  <div className="text-xs text-neutral-500">
+                    Réafficher les vidéos masquées et repartir à zéro
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveSheet('watch_history')}
+              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-neutral-50 text-left cursor-pointer"
+            >
+              <div className="flex items-center gap-3 min-w-0">
+                <History className="w-4 h-4 text-neutral-700 shrink-0" />
+                <div className="min-w-0">
+                  <div className="text-sm font-semibold">Historique de visionnage</div>
+                  <div className="text-xs text-neutral-500">
+                    Retrouver les dernières vidéos regardées sur cet appareil
+                  </div>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
+            </button>
 
             <div className="px-4 py-3.5 space-y-3">
               <div className="flex items-center justify-between gap-3">
@@ -725,10 +1050,10 @@ export function SettingsPrivacyView({
                 <Globe className="w-4 h-4 text-[#FE2C55] shrink-0" />
                 <div className="min-w-0">
                   <div className="text-sm font-semibold">
-                    Mode Côte d&apos;Ivoire · Connexions lentes
+                    Mode connexions lentes (2G/3G)
                   </div>
                   <div className="text-xs text-neutral-500">
-                    Optimisé 2G/3G : démarrage instantané, flux léger 360p et zéro gaspillage
+                    Disponible partout dans le monde : flux léger et démarrage rapide
                   </div>
                 </div>
               </div>
@@ -738,11 +1063,11 @@ export function SettingsPrivacyView({
                   onUpdateSettings({ lowBandwidthMode: v });
                   showToast(
                     v
-                      ? 'Mode connexions lentes Côte d’Ivoire activé.'
+                      ? 'Mode connexions lentes activé.'
                       : 'Mode connexions lentes désactivé.'
                   );
                 }}
-                label="Mode Côte d'Ivoire connexions lentes"
+                label="Mode connexions lentes"
               />
             </div>
 
@@ -951,6 +1276,25 @@ export function SettingsPrivacyView({
                 <span className="text-xs text-neutral-400">{profile.handle}</span>
               </button>
             )}
+
+            {isAuthenticated && !isOwner && onDeleteAccount && (
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteAccount(true)}
+                className="w-full px-4 py-3.5 flex items-center justify-between gap-3 hover:bg-red-50/60 text-left text-red-600 cursor-pointer"
+              >
+                <div className="flex items-center gap-3">
+                  <Trash2 className="w-4 h-4 shrink-0" />
+                  <div>
+                    <div className="text-sm font-bold">Supprimer mon compte</div>
+                    <div className="text-xs text-neutral-500">
+                      Action définitive : efface votre profil, vos vidéos et vos stories
+                    </div>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-neutral-400 shrink-0" />
+              </button>
+            )}
           </div>
         </section>
 
@@ -1156,6 +1500,160 @@ export function SettingsPrivacyView({
         </div>
       )}
 
+      {activeSheet === 'keywords' && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white rounded-3xl p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display font-bold text-lg">
+                Filtrer les mots-clés
+              </h3>
+              <button
+                type="button"
+                onClick={() => setActiveSheet(null)}
+                className="w-9 h-9 rounded-full hover:bg-neutral-100 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <p className="text-xs text-neutral-500">
+              Les vidéos contenant ces mots ou hashtags dans leur titre ou description seront masquées de votre fil Pour toi.
+            </p>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                const kw = keywordInput.trim().toLowerCase();
+                if (!kw) return;
+                const current = settings.filteredKeywords || [];
+                if (current.includes(kw)) {
+                  setKeywordInput('');
+                  return;
+                }
+                onUpdateSettings({ filteredKeywords: [kw, ...current].slice(0, 30) });
+                setKeywordInput('');
+                showToast(`Mot-clé « ${kw} » filtré.`);
+              }}
+              className="flex items-center gap-2"
+            >
+              <input
+                type="text"
+                value={keywordInput}
+                onChange={(e) => setKeywordInput(e.target.value)}
+                placeholder="Ex: spoiler, promo..."
+                className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-neutral-300 text-sm"
+              />
+              <button
+                type="submit"
+                className="h-10 px-4 rounded-xl bg-[#FE2C55] text-white text-xs font-bold cursor-pointer shrink-0"
+              >
+                Ajouter
+              </button>
+            </form>
+            {(settings.filteredKeywords || []).length === 0 ? (
+              <p className="text-sm text-neutral-400 py-4 text-center">
+                Aucun mot-clé filtré.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2 max-h-48 overflow-y-auto">
+                {(settings.filteredKeywords || []).map((kw) => (
+                  <span
+                    key={kw}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-neutral-100 text-xs font-semibold text-neutral-900"
+                  >
+                    <span>{kw}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateSettings({
+                          filteredKeywords: (settings.filteredKeywords || []).filter(
+                            (item) => item !== kw
+                          ),
+                        })
+                      }
+                      aria-label={`Retirer ${kw}`}
+                      className="text-neutral-500 hover:text-[#FE2C55] cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {activeSheet === 'watch_history' && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white rounded-3xl p-5 space-y-4 shadow-2xl max-h-[80dvh] flex flex-col">
+            <div className="flex items-center justify-between shrink-0">
+              <h3 className="font-display font-bold text-lg">
+                Historique de visionnage
+              </h3>
+              <button
+                type="button"
+                onClick={() => setActiveSheet(null)}
+                className="w-9 h-9 rounded-full hover:bg-neutral-100 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            {watchHistory.length === 0 ? (
+              <p className="text-sm text-neutral-500 py-8 text-center">
+                Aucune vidéo dans votre historique pour le moment.
+              </p>
+            ) : (
+              <>
+                <div className="flex-1 overflow-y-auto divide-y divide-neutral-100">
+                  {watchHistory.map((item) => (
+                    <div
+                      key={`${item.id}-${item.watchedAt}`}
+                      className="py-2.5 flex items-center gap-3"
+                    >
+                      <div className="w-12 h-16 rounded-lg bg-neutral-200 overflow-hidden shrink-0">
+                        {item.thumbnailUrl ? (
+                          <img
+                            src={item.thumbnailUrl}
+                            alt=""
+                            className="w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="w-full h-full bg-neutral-900" />
+                        )}
+                      </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-semibold text-neutral-950 truncate">
+                          {item.title}
+                        </div>
+                        <div className="text-xs text-neutral-500 truncate">
+                          {item.authorHandle}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      window.localStorage.removeItem(
+                        `nexora_watch_history_${profile.handle.toLowerCase()}`
+                      );
+                    } catch {
+                      // ignore
+                    }
+                    setWatchHistory([]);
+                    showToast('Historique de visionnage effacé.');
+                  }}
+                  className="h-10 rounded-xl bg-neutral-100 hover:bg-neutral-200 text-xs font-bold text-[#FE2C55] cursor-pointer shrink-0"
+                >
+                  Effacer l&apos;historique
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
       {activeSheet === 'language' && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="w-full max-w-sm bg-white rounded-3xl p-5 space-y-3 shadow-2xl">
@@ -1261,7 +1759,7 @@ export function SettingsPrivacyView({
                 <div className="font-bold text-neutral-950 mb-1">
                   Vidéos, LIVE &amp; Téléchargements
                 </div>
-                Appuyez une fois pour lire/mettre en pause, 3 fois pour aimer une vidéo, et utilisez le bouton Télécharger pour enregistrer les vidéos autorisées.
+                Appuyez une fois pour lire/mettre en pause, 2 fois pour aimer une vidéo, glissez vers la gauche pour ouvrir le profil du créateur, maintenez le bord droit pour accélérer en x2, et utilisez Télécharger pour enregistrer les vidéos autorisées.
               </div>
               <div className="p-3 rounded-xl bg-neutral-50 border border-neutral-200">
                 <div className="font-bold text-neutral-950 mb-1">
@@ -1281,22 +1779,22 @@ export function SettingsPrivacyView({
       )}
 
       {activeSheet === 'terms' && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white rounded-3xl p-5 space-y-4 shadow-2xl">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-[#121216] border border-white/10 text-white rounded-3xl p-5 space-y-4 shadow-2xl">
             <div className="flex items-center justify-between">
-              <h3 className="font-display font-bold text-lg flex items-center gap-2">
+              <h3 className="font-display font-bold text-lg flex items-center gap-2 text-white">
                 <Shield className="w-5 h-5 text-[#FE2C55]" />
                 <span>Règles &amp; Confidentialité</span>
               </h3>
               <button
                 type="button"
                 onClick={() => setActiveSheet(null)}
-                className="w-9 h-9 rounded-full hover:bg-neutral-100 flex items-center justify-center cursor-pointer"
+                className="w-9 h-9 rounded-full hover:bg-white/10 text-white flex items-center justify-center cursor-pointer"
               >
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="space-y-2.5 text-xs text-neutral-600 leading-relaxed">
+            <div className="space-y-2.5 text-xs text-neutral-300 leading-relaxed">
               <p>
                 <strong>1. Âge minimum :</strong> Les comptes NEXORA sont réservés aux personnes âgées de 18 ans et plus pour les créateurs et la monétisation.
               </p>
@@ -1313,19 +1811,19 @@ export function SettingsPrivacyView({
 
       {/* Confirm Logout */}
       {confirmLogout && (
-        <div className="fixed inset-0 z-50 bg-black/65 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-white rounded-3xl p-5 space-y-4 shadow-2xl">
-            <h3 className="font-display font-bold text-base">
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#121216] border border-white/10 text-white rounded-3xl p-5 space-y-4 shadow-2xl">
+            <h3 className="font-display font-bold text-base text-white">
               Se déconnecter de {profile.handle} ?
             </h3>
-            <p className="text-xs text-neutral-600">
+            <p className="text-xs text-neutral-300">
               Vous pourrez vous reconnecter à tout moment avec votre identifiant et votre mot de passe.
             </p>
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
                 onClick={() => setConfirmLogout(false)}
-                className="h-11 rounded-xl bg-neutral-100 text-sm font-semibold cursor-pointer"
+                className="h-11 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm font-semibold cursor-pointer"
               >
                 Annuler
               </button>
@@ -1338,6 +1836,45 @@ export function SettingsPrivacyView({
                 className="h-11 rounded-xl bg-[#FE2C55] text-white text-sm font-bold cursor-pointer"
               >
                 Se déconnecter
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Permanent Account Deletion */}
+      {confirmDeleteAccount && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#121216] border border-white/10 text-white rounded-3xl p-5 space-y-4 shadow-2xl">
+            <h3 className="font-display font-bold text-base text-[#FE2C55]">
+              Supprimer définitivement {profile.handle} ?
+            </h3>
+            <p className="text-xs text-neutral-300 leading-relaxed">
+              Votre compte, vos vidéos publiées, vos stories et vos messages seront supprimés définitivement du serveur. Cette action est irréversible.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteAccount(false)}
+                className="h-11 rounded-xl bg-white/10 hover:bg-white/15 text-white text-sm font-semibold cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={deletingAccount}
+                onClick={async () => {
+                  setDeletingAccount(true);
+                  try {
+                    await onDeleteAccount?.();
+                    setConfirmDeleteAccount(false);
+                  } finally {
+                    setDeletingAccount(false);
+                  }
+                }}
+                className="h-11 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-sm font-bold cursor-pointer"
+              >
+                {deletingAccount ? 'Suppression...' : 'Supprimer'}
               </button>
             </div>
           </div>

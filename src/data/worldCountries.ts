@@ -1,6 +1,4 @@
-// Shared pure-JS-compatible catalog of world countries & the 15 monetization-eligible countries.
-// Safe to import directly from both Node 22 (server.ts) and Vite/React (src/*).
-
+// All countries/territories worldwide are open for creator monetization & LIVE gifts.
 export const MONETIZATION_COUNTRY_CODES = [
   'CI',
   'ML',
@@ -283,5 +281,5 @@ export function isValidWorldCountryCode(code: unknown): code is string {
 }
 
 export function isMonetizationEligibleCountry(code: unknown): boolean {
-  return typeof code === 'string' && MONETIZATION_ELIGIBLE_SET.has(code.toUpperCase());
+  return isValidWorldCountryCode(code);
 }

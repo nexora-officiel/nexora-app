@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
@@ -6,8 +6,12 @@ import {
   CheckCircle2,
   ChevronLeft,
   Clapperboard,
+  Download,
   Gift,
+  Loader2,
   Radio,
+  RefreshCw,
+  ShieldCheck,
   Wallet,
 } from 'lucide-react';
 import { CreatorEarningsState, UserProfile } from '../types/nexora';
@@ -20,6 +24,7 @@ import {
   isMonetizationEligibleCountry,
 } from '../data/countriesAndPayments';
 import { CreatorTiersSection } from './CreatorTiersSection';
+import { apiFetch } from '../utils/apiClient';
 
 interface CreatorEarningsViewProps {
   profile: UserProfile;
@@ -90,6 +95,111 @@ export function CreatorEarningsView({
     const saved =
       profile.linkedPaymentAccounts[`${country.code}_${methodId}`] ?? '';
     setAccountInput(saved);
+  };
+
+  interface VideoPayoutRow {
+    videoId: string;
+    title: string;
+    durationSec: number;
+    viewsCount: number;
+    qualifiedViews: number;
+    rpmUsd: number;
+    earnedUsd: number;
+    estimatedUsd: number;
+    status: 'eligible' | 'pending_60s' | 'pending_threshold' | 'paused';
+    downloadUrl: string;
+  }
+  interface AutoPayoutPayload {
+    eligibility: {
+      eligible: boolean;
+      isOwner: boolean;
+      followers: number;
+      minFollowers: number;
+      followersMet: boolean;
+      views: number;
+      minViews: number;
+      viewsMet: boolean;
+      minDurationSec: number;
+      rpmUsd: number;
+      qualifiedViewRatio: number;
+      minWithdrawUsd: number;
+      payoutDayOfMonth: number;
+      autoPayoutEnabled: boolean;
+    };
+    summary: {
+      totalVideos: number;
+      eligibleCount: number;
+      totalQualifiedViews: number;
+      totalEarnedUsd: number;
+    };
+    videos: VideoPayoutRow[];
+  }
+
+  const [autoPayouts, setAutoPayouts] = useState<AutoPayoutPayload | null>(null);
+  const [syncingAuto, setSyncingAuto] = useState(false);
+
+  const loadAutoPayouts = useCallback(async () => {
+    try {
+      const res = await apiFetch('/api/creator/video-payouts');
+      if (res.ok) {
+        const data = (await res.json()) as AutoPayoutPayload;
+        setAutoPayouts(data);
+      }
+    } catch {
+      // Non-blocking
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadAutoPayouts();
+  }, [loadAutoPayouts]);
+
+  const handleSyncAutoPayouts = async () => {
+    setSyncingAuto(true);
+    setFeedback(null);
+    try {
+      const res = await apiFetch('/api/creator/video-payouts/sync', {
+        method: 'POST',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFeedback({ type: 'error', text: data.error || 'Synchronisation impossible.' });
+        return;
+      }
+      await loadAutoPayouts();
+      setFeedback({
+        type: 'success',
+        text:
+          data.creditedUsd > 0
+            ? `Paiement automatique calculé : +${formatUsdAmount(data.creditedUsd)} crédités sur votre solde.`
+            : 'Tous vos gains par vidéo sont déjà à jour.',
+      });
+    } catch {
+      setFeedback({ type: 'error', text: 'Erreur réseau lors de la synchronisation.' });
+    } finally {
+      setSyncingAuto(false);
+    }
+  };
+
+  const handleDownloadStatementCsv = async () => {
+    try {
+      const res = await apiFetch('/api/creator/video-payouts/export.csv');
+      if (!res.ok) {
+        setFeedback({ type: 'error', text: 'Téléchargement du relevé impossible.' });
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `nexora-paiements-${profile.handle.replace(/[^a-zA-Z0-9_-]/g, '')}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setFeedback({ type: 'error', text: 'Erreur réseau lors du téléchargement.' });
+    }
   };
 
   const handleWithdrawSubmit = async (e: React.FormEvent) => {
@@ -173,9 +283,7 @@ export function CreatorEarningsView({
               }`}
             />
             <span className="text-xs font-semibold text-neutral-900">
-              {monetizationEligible
-                ? 'Monétisation vidéo et LIVE actifs'
-                : 'Cadeaux LIVE actifs (pays hors 15 éligibles)'}
+              Monétisation vidéo et LIVE actifs dans tous les pays
             </span>
           </div>
           <span className="text-xs text-neutral-500 tabular-nums">
@@ -324,27 +432,16 @@ export function CreatorEarningsView({
                 <Clapperboard className="w-4 h-4" />
               </span>
             </div>
-            {monetizationEligible ? (
-              <div>
-                <div className="font-display font-extrabold text-lg sm:text-xl text-black tabular-nums">
-                  {isFcfaCountry
-                    ? formatFcfaAmount(creatorLedger.videoRewardsUsd)
-                    : formatUsdAsLocal(creatorLedger.videoRewardsUsd, country.code)}
-                </div>
-                <div className="text-[11px] tabular-nums text-neutral-500">
-                  {formatUsdAmount(creatorLedger.videoRewardsUsd)} USD
-                </div>
+            <div>
+              <div className="font-display font-extrabold text-lg sm:text-xl text-black tabular-nums">
+                {isFcfaCountry
+                  ? formatFcfaAmount(creatorLedger.videoRewardsUsd)
+                  : formatUsdAsLocal(creatorLedger.videoRewardsUsd, country.code)}
               </div>
-            ) : (
-              <div>
-                <div className="text-xs font-bold text-neutral-500">
-                  Non disponible dans ce pays
-                </div>
-                <div className="text-[11px] text-neutral-400 mt-0.5">
-                  Réservé aux 15 pays éligibles
-                </div>
+              <div className="text-[11px] tabular-nums text-neutral-500">
+                {formatUsdAmount(creatorLedger.videoRewardsUsd)} USD
               </div>
-            )}
+            </div>
           </div>
 
           <div className="rounded-2xl border border-neutral-200 bg-white p-4 space-y-2">
@@ -379,6 +476,156 @@ export function CreatorEarningsView({
             <span>Lancer un LIVE pour recevoir des cadeaux</span>
           </button>
         )}
+
+        {/* Paiements automatiques par vidéo (règles + export CSV) */}
+        <section className="rounded-2xl border border-neutral-200 bg-white overflow-hidden">
+          <div className="px-5 py-4 border-b border-neutral-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display font-bold text-base text-black flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#FE2C55]" />
+                <span>Paiements automatiques par vidéo</span>
+              </h2>
+              <p className="text-xs text-neutral-500 mt-0.5">
+                Chaque nouvelle vue qualifiée crédite automatiquement votre solde selon les règles NEXORA.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleSyncAutoPayouts()}
+                disabled={syncingAuto}
+                className="h-9 px-3 rounded-lg border border-neutral-300 bg-white hover:bg-neutral-50 text-black text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {syncingAuto ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                <span>Synchroniser</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadStatementCsv}
+                className="h-9 px-3 rounded-lg bg-black hover:bg-neutral-800 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Télécharger CSV</span>
+              </button>
+            </div>
+          </div>
+
+          {autoPayouts && (
+            <div className="p-5 space-y-4">
+              {/* Règles actives */}
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                <div className="rounded-xl bg-neutral-50 border border-neutral-200 p-3">
+                  <div className="text-neutral-500">RPM / 1 000 vues qual.</div>
+                  <div className="font-bold text-black mt-0.5 tabular-nums">
+                    {formatUsdAmount(autoPayouts.eligibility.rpmUsd)} USD
+                  </div>
+                </div>
+                <div className="rounded-xl bg-neutral-50 border border-neutral-200 p-3">
+                  <div className="text-neutral-500">Durée minimale</div>
+                  <div className="font-bold text-black mt-0.5 tabular-nums">
+                    {autoPayouts.eligibility.minDurationSec} s (1 min)
+                  </div>
+                </div>
+                <div className="rounded-xl bg-neutral-50 border border-neutral-200 p-3">
+                  <div className="text-neutral-500">Versement mensuel</div>
+                  <div className="font-bold text-black mt-0.5">
+                    Le {autoPayouts.eligibility.payoutDayOfMonth} du mois
+                  </div>
+                </div>
+                <div className="rounded-xl bg-neutral-50 border border-neutral-200 p-3">
+                  <div className="text-neutral-500">Abonnés requis</div>
+                  <div className={`font-bold mt-0.5 tabular-nums ${autoPayouts.eligibility.followersMet ? 'text-emerald-600' : 'text-black'}`}>
+                    {autoPayouts.eligibility.isOwner
+                      ? 'Éligible (Propriétaire)'
+                      : `${autoPayouts.eligibility.followers.toLocaleString('fr-FR')} / ${autoPayouts.eligibility.minFollowers.toLocaleString('fr-FR')}`}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-neutral-50 border border-neutral-200 p-3">
+                  <div className="text-neutral-500">Vues (30 jours)</div>
+                  <div className={`font-bold mt-0.5 tabular-nums ${autoPayouts.eligibility.viewsMet ? 'text-emerald-600' : 'text-black'}`}>
+                    {autoPayouts.eligibility.isOwner
+                      ? 'Éligible (Propriétaire)'
+                      : `${autoPayouts.eligibility.views.toLocaleString('fr-FR')} / ${autoPayouts.eligibility.minViews.toLocaleString('fr-FR')}`}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-neutral-50 border border-neutral-200 p-3">
+                  <div className="text-neutral-500">Seuil de retrait</div>
+                  <div className="font-bold text-black mt-0.5 tabular-nums">
+                    {formatUsdAmount(autoPayouts.eligibility.minWithdrawUsd)} USD
+                  </div>
+                </div>
+              </div>
+
+              {/* Détail par vidéo */}
+              {autoPayouts.videos.length === 0 ? (
+                <p className="text-xs text-neutral-500 text-center py-4">
+                  Publiez une vidéo d&apos;au moins {autoPayouts.eligibility.minDurationSec} s pour activer les paiements automatiques par vidéo.
+                </p>
+              ) : (
+                <div className="divide-y divide-neutral-100 rounded-xl border border-neutral-200 overflow-hidden">
+                  {autoPayouts.videos.map((row) => (
+                    <div
+                      key={row.videoId}
+                      className="px-4 py-3 flex items-center justify-between gap-3 bg-white hover:bg-neutral-50"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="text-sm font-semibold text-black truncate">
+                          {row.title}
+                        </div>
+                        <div className="text-[11px] text-neutral-500 mt-0.5 tabular-nums">
+                          {row.durationSec}s · {row.viewsCount.toLocaleString('fr-FR')} vues ·{' '}
+                          {row.qualifiedViews.toLocaleString('fr-FR')} qualifiées · RPM {formatUsdAmount(row.rpmUsd)}
+                        </div>
+                        <div className="mt-1">
+                          <span
+                            className={`inline-block text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                              row.status === 'eligible'
+                                ? 'bg-emerald-50 text-emerald-700'
+                                : row.status === 'pending_60s'
+                                  ? 'bg-neutral-100 text-neutral-600'
+                                  : 'bg-amber-50 text-amber-700'
+                            }`}
+                          >
+                            {row.status === 'eligible'
+                              ? 'Paiement auto actif'
+                              : row.status === 'pending_60s'
+                                ? `Trop courte (< ${autoPayouts.eligibility.minDurationSec} s)`
+                                : row.status === 'paused'
+                                  ? 'En pause'
+                                  : 'Seuil créateur requis'}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <div className="text-right">
+                          <div className="text-sm font-bold text-black tabular-nums">
+                            +{formatUsdAmount(row.earnedUsd)}
+                          </div>
+                          <div className="text-[10px] text-neutral-500 tabular-nums">
+                            {formatUsdAsLocal(row.earnedUsd, country.code)}
+                          </div>
+                        </div>
+                        <a
+                          href={row.downloadUrl}
+                          download
+                          aria-label="Télécharger la vidéo"
+                          title="Télécharger la vidéo"
+                          className="w-8 h-8 rounded-lg border border-neutral-200 hover:bg-neutral-100 flex items-center justify-center text-black"
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </section>
 
         <CreatorTiersSection
           profile={profile}

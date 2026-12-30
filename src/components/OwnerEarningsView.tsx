@@ -1,13 +1,17 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   ArrowDownLeft,
   ArrowUpRight,
   CheckCircle2,
   ChevronLeft,
+  Download,
   Gift,
+  Loader2,
   Megaphone,
   PlusCircle,
+  RefreshCw,
   Settings2,
+  ShieldCheck,
   ShoppingBag,
   Sparkles,
   Wallet,
@@ -23,6 +27,7 @@ import {
   formatUsdAsLocal,
   getCountryByCode,
 } from '../data/countriesAndPayments';
+import { apiFetch } from '../utils/apiClient';
 
 interface OwnerEarningsViewProps {
   ledger: OwnerLedgerState;
@@ -105,6 +110,126 @@ export function OwnerEarningsView({
     withdrawAmountUsd,
     ownerCountry.code
   );
+
+  interface OwnerCreatorPayoutItem {
+    handle: string;
+    name: string;
+    videosCount: number;
+    eligibleVideosCount: number;
+    totalViews: number;
+    qualifiedViews: number;
+    autoEarnedUsd: number;
+    balanceUsd: number;
+    payoutMethodName?: string;
+    payoutAccountMasked?: string;
+  }
+  interface OwnerPayoutRules {
+    monetizationMinFollowers: number;
+    monetizationMinViews: number;
+    minFollowersForLive?: number;
+    minVideoDurationForPayoutSec: number;
+    rpmUsdPer1000QualifiedViews: number;
+    minWithdrawUsd: number;
+    payoutDayOfMonth: number;
+    autoPayoutEnabled: boolean;
+  }
+  interface OwnerPayoutOverview {
+    rules: OwnerPayoutRules;
+    totals: {
+      creatorsCount: number;
+      videosCount: number;
+      eligibleVideosCount: number;
+      totalAutoEarnedUsd: number;
+    };
+    creators: OwnerCreatorPayoutItem[];
+  }
+
+  const [creatorPayouts, setCreatorPayouts] = useState<OwnerPayoutOverview | null>(null);
+  const [rulesDraft, setRulesDraft] = useState<OwnerPayoutRules | null>(null);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [savingRules, setSavingRules] = useState(false);
+
+  const loadOwnerCreatorPayouts = useCallback(async () => {
+    try {
+      const res = await apiFetch('/api/owner/creator-payouts');
+      if (res.ok) {
+        const data = (await res.json()) as OwnerPayoutOverview;
+        setCreatorPayouts(data);
+        setRulesDraft(data.rules);
+      }
+    } catch {
+      // Non-blocking
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadOwnerCreatorPayouts();
+  }, [loadOwnerCreatorPayouts]);
+
+  const handleSyncAllCreators = async () => {
+    setSyncingAll(true);
+    setStatusMessage(null);
+    try {
+      const res = await apiFetch('/api/owner/creator-payouts/sync', {
+        method: 'POST',
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setStatusMessage({ type: 'error', text: data.error || 'Synchronisation impossible.' });
+        return;
+      }
+      await loadOwnerCreatorPayouts();
+      setStatusMessage({
+        type: 'success',
+        text: `Synchronisation terminée : ${data.syncedVideos || 0} vidéo(s) créditée(s) (+${formatUsdAmount(data.creditedUsd || 0)}).`,
+      });
+    } finally {
+      setSyncingAll(false);
+    }
+  };
+
+  const handleSaveRules = async () => {
+    if (!rulesDraft) return;
+    setSavingRules(true);
+    setStatusMessage(null);
+    try {
+      const res = await apiFetch('/api/admin/rules', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(rulesDraft),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setStatusMessage({ type: 'error', text: data.error || 'Enregistrement impossible.' });
+        return;
+      }
+      await loadOwnerCreatorPayouts();
+      setStatusMessage({ type: 'success', text: 'Règles de paiement automatique enregistrées.' });
+    } finally {
+      setSavingRules(false);
+    }
+  };
+
+  const handleDownloadAllCreatorsCsv = async () => {
+    try {
+      const res = await apiFetch('/api/owner/creator-payouts/export.csv');
+      if (!res.ok) {
+        setStatusMessage({ type: 'error', text: 'Téléchargement CSV impossible.' });
+        return;
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'nexora-paiements-tous-createurs.csv';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch {
+      setStatusMessage({ type: 'error', text: 'Erreur réseau lors du téléchargement.' });
+    }
+  };
 
   const handleWithdrawClick = async () => {
     setStatusMessage(null);
@@ -392,6 +517,238 @@ export function OwnerEarningsView({
             <PlusCircle className="w-4 h-4" />
             <span>Recevoir un paiement</span>
           </button>
+        </section>
+
+        {/* Paiements automatiques créateurs (par vidéo) + règles + téléchargement CSV */}
+        <section className="rounded-2xl border border-neutral-200 bg-white overflow-hidden">
+          <div className="px-5 py-4 border-b border-neutral-200 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display font-bold text-base text-black flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-[#FE2C55]" />
+                <span>Paiements automatiques des créateurs</span>
+              </h2>
+              <p className="text-xs text-neutral-500 mt-0.5">
+                Calcul automatique par vidéo selon vos règles et export CSV complet.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={syncingAll}
+                onClick={() => void handleSyncAllCreators()}
+                className="h-9 px-3 rounded-lg border border-neutral-300 bg-white hover:bg-neutral-50 text-black text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {syncingAll ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <RefreshCw className="w-3.5 h-3.5" />
+                )}
+                <span>Synchroniser tout</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleDownloadAllCreatorsCsv}
+                className="h-9 px-3 rounded-lg bg-[#FE2C55] hover:bg-[#e1244a] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Télécharger créateurs CSV</span>
+              </button>
+            </div>
+          </div>
+
+          {creatorPayouts && rulesDraft && (
+            <div className="p-5 space-y-4">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+                <div className="rounded-xl bg-neutral-50 border border-neutral-200 p-3">
+                  <div className="text-neutral-500">Créateurs</div>
+                  <div className="font-bold text-black text-base tabular-nums">
+                    {creatorPayouts.totals.creatorsCount}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-neutral-50 border border-neutral-200 p-3">
+                  <div className="text-neutral-500">Vidéos éligibles</div>
+                  <div className="font-bold text-black text-base tabular-nums">
+                    {creatorPayouts.totals.eligibleVideosCount} / {creatorPayouts.totals.videosCount}
+                  </div>
+                </div>
+                <div className="rounded-xl bg-neutral-50 border border-neutral-200 p-3 col-span-2">
+                  <div className="text-neutral-500">Total paiements auto crédités</div>
+                  <div className="font-bold text-emerald-700 text-base tabular-nums">
+                    {formatUsdAmount(creatorPayouts.totals.totalAutoEarnedUsd)} USD
+                  </div>
+                </div>
+              </div>
+
+              {/* Réglages des règles automatiques */}
+              <div className="rounded-xl bg-neutral-50 border border-neutral-200 p-4 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-black">Règles de paiement automatique</span>
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-black cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={rulesDraft.autoPayoutEnabled}
+                      onChange={(e) =>
+                        setRulesDraft({ ...rulesDraft, autoPayoutEnabled: e.target.checked })
+                      }
+                      className="accent-[#FE2C55]"
+                    />
+                    <span>Activé</span>
+                  </label>
+                </div>
+                <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 text-xs">
+                  <label className="space-y-1">
+                    <span className="text-neutral-600">RPM ($ / 1 000 vues qual.)</span>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0.05"
+                      max="20"
+                      value={rulesDraft.rpmUsdPer1000QualifiedViews}
+                      onChange={(e) =>
+                        setRulesDraft({
+                          ...rulesDraft,
+                          rpmUsdPer1000QualifiedViews: Number(e.target.value),
+                        })
+                      }
+                      className="w-full h-9 px-2.5 rounded-lg border border-neutral-300 bg-white text-black"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-neutral-600">Durée min vidéo (s)</span>
+                    <input
+                      type="number"
+                      min="15"
+                      max="600"
+                      value={rulesDraft.minVideoDurationForPayoutSec}
+                      onChange={(e) =>
+                        setRulesDraft({
+                          ...rulesDraft,
+                          minVideoDurationForPayoutSec: Number(e.target.value),
+                        })
+                      }
+                      className="w-full h-9 px-2.5 rounded-lg border border-neutral-300 bg-white text-black"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-neutral-600">Jour de versement</span>
+                    <input
+                      type="number"
+                      min="1"
+                      max="28"
+                      value={rulesDraft.payoutDayOfMonth}
+                      onChange={(e) =>
+                        setRulesDraft({
+                          ...rulesDraft,
+                          payoutDayOfMonth: Number(e.target.value),
+                        })
+                      }
+                      className="w-full h-9 px-2.5 rounded-lg border border-neutral-300 bg-white text-black"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-neutral-600">Abonnés min</span>
+                    <input
+                      type="number"
+                      min="0"
+                      value={rulesDraft.monetizationMinFollowers}
+                      onChange={(e) =>
+                        setRulesDraft({
+                          ...rulesDraft,
+                          monetizationMinFollowers: Number(e.target.value),
+                        })
+                      }
+                      className="w-full h-9 px-2.5 rounded-lg border border-neutral-300 bg-white text-black"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-neutral-600">Vues min (30 j)</span>
+                    <input
+                      type="number"
+                      min="0"
+                      value={rulesDraft.monetizationMinViews}
+                      onChange={(e) =>
+                        setRulesDraft({
+                          ...rulesDraft,
+                          monetizationMinViews: Number(e.target.value),
+                        })
+                      }
+                      className="w-full h-9 px-2.5 rounded-lg border border-neutral-300 bg-white text-black"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-neutral-600">Seuil retrait ($)</span>
+                    <input
+                      type="number"
+                      min="1"
+                      value={rulesDraft.minWithdrawUsd}
+                      onChange={(e) =>
+                        setRulesDraft({
+                          ...rulesDraft,
+                          minWithdrawUsd: Number(e.target.value),
+                        })
+                      }
+                      className="w-full h-9 px-2.5 rounded-lg border border-neutral-300 bg-white text-black"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-neutral-600">Abonnés min LIVE</span>
+                    <input
+                      type="number"
+                      min="0"
+                      value={rulesDraft.minFollowersForLive ?? 1000}
+                      onChange={(e) =>
+                        setRulesDraft({
+                          ...rulesDraft,
+                          minFollowersForLive: Number(e.target.value),
+                        })
+                      }
+                      className="w-full h-9 px-2.5 rounded-lg border border-neutral-300 bg-white text-black"
+                    />
+                  </label>
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={savingRules}
+                    onClick={() => void handleSaveRules()}
+                    className="h-9 px-4 rounded-lg bg-black hover:bg-neutral-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {savingRules ? 'Enregistrement...' : 'Enregistrer les règles'}
+                  </button>
+                </div>
+              </div>
+
+              {creatorPayouts.creators.length > 0 && (
+                <div className="divide-y divide-neutral-100 rounded-xl border border-neutral-200 overflow-hidden">
+                  {creatorPayouts.creators.map((c) => (
+                    <div
+                      key={c.handle}
+                      className="px-4 py-3 flex items-center justify-between gap-3 bg-white"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-black truncate">
+                          {c.name} <span className="font-normal text-neutral-500">{c.handle}</span>
+                        </div>
+                        <div className="text-[11px] text-neutral-500 tabular-nums">
+                          {c.eligibleVideosCount}/{c.videosCount} vidéos éligibles ·{' '}
+                          {c.qualifiedViews.toLocaleString('fr-FR')} vues qual. ·{' '}
+                          {c.payoutMethodName || 'Paiement non configuré'}
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-sm font-bold text-emerald-700 tabular-nums">
+                          {formatUsdAmount(c.autoEarnedUsd)}
+                        </div>
+                        <div className="text-[10px] text-neutral-500 tabular-nums">
+                          Solde : {formatUsdAmount(c.balanceUsd)}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
         </section>
 
         {/* 3. En dessous, liste : "Historique des paiements" */}

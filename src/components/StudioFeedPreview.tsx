@@ -40,7 +40,6 @@ function fmtDur(sec: number): string {
 export function StudioFeedPreview({
   videoUrl,
   imageUrl,
-  svgMarkup,
   filterCss,
   fitMode,
   coverFrameUrl,
@@ -110,11 +109,6 @@ export function StudioFeedPreview({
         className="relative z-0 w-full h-full object-cover object-center"
       />
     </>
-  ) : svgMarkup ? (
-    <div
-      className="w-full h-full flex items-center justify-center bg-neutral-950 p-4"
-      dangerouslySetInnerHTML={{ __html: svgMarkup }}
-    />
   ) : (
     <div className="w-full h-full bg-gradient-to-br from-neutral-900 via-black to-[#FE2C55]/25 flex items-center justify-center p-6 text-center">
       <p className="font-display font-extrabold text-xl text-white leading-snug">
@@ -201,7 +195,7 @@ export function StudioFeedPreview({
             </div>
           ) : (
             <>
-              <span className="text-white/60">Suivis</span>
+              <span className="text-white/60">Abonnements</span>
               <span className="text-white relative after:content-[''] after:absolute after:-bottom-1 after:left-1/2 after:-translate-x-1/2 after:w-5 after:h-0.5 after:rounded-full after:bg-white">
                 Pour toi
               </span>
