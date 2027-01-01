@@ -411,6 +411,8 @@ interface SocialConnectionsModalProps {
   totalLikes: number;
   videosCount: number;
   people: CreatorDirectoryItem[];
+  followingListOverride?: CreatorDirectoryItem[];
+  followersListOverride?: CreatorDirectoryItem[];
   onClose: () => void;
   onSelectAccount?: (handle: string) => void;
   onToggleFollowHandle?: (handle: string, followed: boolean) => void;
@@ -422,6 +424,8 @@ export function SocialConnectionsModal({
   totalLikes,
   videosCount,
   people,
+  followingListOverride,
+  followersListOverride,
   onClose,
   onSelectAccount,
   onToggleFollowHandle,
@@ -431,12 +435,12 @@ export function SocialConnectionsModal({
   const [query, setQuery] = useState('');
 
   const followingList = useMemo(
-    () => people.filter((p) => p.isFollowing),
-    [people]
+    () => followingListOverride ?? people.filter((p) => p.isFollowing),
+    [followingListOverride, people]
   );
   const followersList = useMemo(
-    () => people.filter((p) => p.isFollower || p.isFriend),
-    [people]
+    () => followersListOverride ?? people.filter((p) => p.isFollower || p.isFriend),
+    [followersListOverride, people]
   );
 
   const visibleList = useMemo(() => {

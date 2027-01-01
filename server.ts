@@ -248,6 +248,8 @@ interface LiveRoomInternal {
   previewFrame?: string;
   likesCount: number;
   totalGiftUsd: number;
+  totalViewEarningsUsd: number;
+  uniqueViewerIds: Set<string>;
   peakViewers: number;
   viewers: Map<string, WebSocket>;
   chatHistory: LiveChatMessage[];
@@ -352,6 +354,7 @@ interface StoredPlatformRules {
   creatorRevenueSharePct: number;
   minVideoDurationForPayoutSec: number;
   rpmUsdPer1000QualifiedViews: number;
+  liveRpmUsdPer1000Viewers: number;
   qualifiedViewRatio: number;
   minWithdrawUsd: number;
   payoutDayOfMonth: number;
@@ -373,6 +376,7 @@ const DEFAULT_PLATFORM_RULES: StoredPlatformRules = {
   creatorRevenueSharePct: 60,
   minVideoDurationForPayoutSec: 60,
   rpmUsdPer1000QualifiedViews: 0.85,
+  liveRpmUsdPer1000Viewers: 1.2,
   qualifiedViewRatio: 0.68,
   minWithdrawUsd: 10,
   payoutDayOfMonth: 15,
@@ -1531,6 +1535,324 @@ function detectMimeExtension(buf: Buffer, contentType: string): { ext: string; m
 }
 
 const transcodingInFlight = new Set<string>();
+const watermarkInFlight = new Map<string, Promise<string | null>>();
+const WATERMARK_DIR = path.resolve(UPLOADS_DIR, 'watermarked');
+const NEXORA_LOGO_FILENAME = 'file_000000007c2481f48df8e536afc7f08b_9d5634d2.png';
+const WATERMARK_FONT_BOLD = '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf';
+const WATERMARK_FONT_REGULAR = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf';
+const WATERMARK_VERSION = 'v1';
+
+function resolveNexoraLogoPath(): string | null {
+  const candidates = [
+    path.resolve(process.cwd(), 'public/assets/aistudio', NEXORA_LOGO_FILENAME),
+    path.resolve(process.cwd(), 'dist/assets/aistudio', NEXORA_LOGO_FILENAME),
+    path.resolve(process.cwd(), 'assets/aistudio', NEXORA_LOGO_FILENAME),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return null;
+}
+
+function escapeFfmpegPath(p: string): string {
+  return p.replace(/\\/g, '/').replace(/:/g, '\\:');
+}
+
+async function ensureRoundedWatermarkIcon(iconSize: number): Promise<string | null> {
+  const logoPath = resolveNexoraLogoPath();
+  if (!logoPath) return null;
+  try {
+    fs.mkdirSync(WATERMARK_DIR, { recursive: true });
+  } catch {
+    return null;
+  }
+  const roundedPath = path.resolve(
+    WATERMARK_DIR,
+    `nexora-icon-${iconSize}-${WATERMARK_VERSION}.png`
+  );
+  if (fs.existsSync(roundedPath)) return roundedPath;
+  const radius = Math.max(4, Math.round(iconSize * 0.24));
+  const half = Math.round(iconSize / 2);
+  const edge = Math.max(1, half - radius);
+  const filter =
+    `scale=${iconSize}:${iconSize}:force_original_aspect_ratio=increase,` +
+    `crop=${iconSize}:${iconSize},` +
+    `format=rgba,` +
+    `geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':` +
+    `a='if(gt(abs(X-${half}),${edge})*gt(abs(Y-${half}),${edge}),` +
+    `if(lte(hypot(abs(X-${half})-${edge},abs(Y-${half})-${edge}),${radius}),238,0),238)'`;
+  const tmpPath = `${roundedPath}.${crypto.randomUUID()}.tmp.png`;
+  const ok = await runFfmpeg(
+    ['-y', '-i', logoPath, '-vf', filter, '-frames:v', '1', tmpPath],
+    20_000
+  );
+  if (!ok || !fs.existsSync(tmpPath)) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {}
+    return null;
+  }
+  try {
+    fs.renameSync(tmpPath, roundedPath);
+  } catch {
+    if (!fs.existsSync(roundedPath)) return tmpPath;
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {}
+  }
+  return roundedPath;
+}
+
+async function generateWatermarkedVideo(
+  inputPath: string,
+  authorHandle: string,
+  cacheKey: string
+): Promise<string | null> {
+  try {
+    fs.mkdirSync(WATERMARK_DIR, { recursive: true });
+  } catch {
+    return null;
+  }
+  const outputPath = path.resolve(WATERMARK_DIR, `${cacheKey}.mp4`);
+  if (fs.existsSync(outputPath)) {
+    try {
+      if (fs.statSync(outputPath).size > 1024) return outputPath;
+    } catch {}
+  }
+  const existingJob = watermarkInFlight.get(cacheKey);
+  if (existingJob) return existingJob;
+
+  const job = (async (): Promise<string | null> => {
+    const cleanHandleRaw = String(authorHandle || '@nexora')
+      .replace(/[\r\n\t]+/g, ' ')
+      .trim()
+      .slice(0, 32);
+    const displayHandle = cleanHandleRaw
+      ? cleanHandleRaw.startsWith('@')
+        ? cleanHandleRaw
+        : `@${cleanHandleRaw}`
+      : '@nexora';
+
+    const meta = await probeVideoMeta(inputPath);
+    const vw = meta?.width && meta.width > 0 ? meta.width : 720;
+    const vh = meta?.height && meta.height > 0 ? meta.height : 1280;
+    const minDim = Math.min(vw, vh);
+    const iconSize = Math.max(34, Math.min(74, Math.round(minDim * 0.088)));
+    const margin = Math.max(14, Math.round(minDim * 0.036));
+    const gap = Math.max(7, Math.round(iconSize * 0.19));
+    const brandFontSize = Math.max(15, Math.min(34, Math.round(iconSize * 0.43)));
+    const handleFontSize = Math.max(12, Math.min(25, Math.round(iconSize * 0.30)));
+    const textTopPad = Math.max(1, Math.round((iconSize - (brandFontSize + handleFontSize + 4)) / 2));
+    const handleOffsetY = textTopPad + brandFontSize + 4;
+    const estimatedTextW = Math.round(
+      Math.max(
+        6 * brandFontSize * 0.68,
+        displayHandle.length * handleFontSize * 0.58
+      )
+    );
+    const maxBadgeW = Math.max(iconSize + 40, vw - margin * 2);
+    const badgeW = Math.min(maxBadgeW, iconSize + gap + estimatedTextW);
+
+    const iconPath = await ensureRoundedWatermarkIcon(iconSize);
+    if (!iconPath) return null;
+
+    const hasBoldFont = fs.existsSync(WATERMARK_FONT_BOLD);
+    const hasRegFont = fs.existsSync(WATERMARK_FONT_REGULAR);
+    const boldFontOpt = hasBoldFont ? `fontfile=${escapeFfmpegPath(WATERMARK_FONT_BOLD)}:` : '';
+    const regFontOpt = hasRegFont
+      ? `fontfile=${escapeFfmpegPath(WATERMARK_FONT_REGULAR)}:`
+      : boldFontOpt;
+
+    const uid = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+    const handleFilePath = path.resolve(WATERMARK_DIR, `handle-${uid}.txt`);
+    const brandFilePath = path.resolve(WATERMARK_DIR, `brand-${uid}.txt`);
+    const tmpOutPath = path.resolve(WATERMARK_DIR, `${cacheKey}.${uid}.tmp.mp4`);
+
+    try {
+      fs.writeFileSync(handleFilePath, displayHandle, 'utf8');
+      fs.writeFileSync(brandFilePath, 'NEXORA', 'utf8');
+
+      // Classic TikTok-style alternating corner watermark every 3 seconds:
+      // 0-3s, 6-9s, ... -> top-left | 3-6s, 9-12s, ... -> bottom-right
+      const xBase = `if(lt(mod(t\\,6)\\,3)\\,${margin}\\,W-${badgeW}-${margin})`;
+      const yBase = `if(lt(mod(t\\,6)\\,3)\\,${margin}\\,H-${iconSize}-${margin})`;
+      const xText = `if(lt(mod(t\\,6)\\,3)\\,${margin + iconSize + gap}\\,W-${badgeW}-${margin}+${iconSize + gap})`;
+      const yBrand = `if(lt(mod(t\\,6)\\,3)\\,${margin + textTopPad}\\,H-${iconSize}-${margin}+${textTopPad})`;
+      const yHandle = `if(lt(mod(t\\,6)\\,3)\\,${margin + handleOffsetY}\\,H-${iconSize}-${margin}+${handleOffsetY})`;
+
+      const filterComplex = [
+        `[0:v][1:v]overlay=x='${xBase}':y='${yBase}':format=auto[v1]`,
+        `[v1]drawtext=${boldFontOpt}textfile=${escapeFfmpegPath(brandFilePath)}:expansion=none:` +
+          `fontcolor=white@0.95:fontsize=${brandFontSize}:shadowcolor=black@0.8:shadowx=2:shadowy=2:` +
+          `x='${xText}':y='${yBrand}'[v2]`,
+        `[v2]drawtext=${regFontOpt}textfile=${escapeFfmpegPath(handleFilePath)}:expansion=none:` +
+          `fontcolor=white@0.92:fontsize=${handleFontSize}:shadowcolor=black@0.8:shadowx=1:shadowy=1:` +
+          `x='${xText}':y='${yHandle}'[vout]`,
+      ].join(';');
+
+      const baseVideoArgs = [
+        '-y',
+        '-i', inputPath,
+        '-i', iconPath,
+        '-filter_complex', filterComplex,
+        '-map', '[vout]',
+        '-map', '0:a?',
+        '-c:v', 'libx264',
+        '-preset', 'veryfast',
+        '-crf', '23',
+        '-pix_fmt', 'yuv420p',
+        '-movflags', '+faststart',
+      ];
+
+      // Attempt fast stream-copy audio first, then fallback to AAC re-encode (e.g. WebM Opus -> MP4)
+      let ok = await runFfmpeg([...baseVideoArgs, '-c:a', 'copy', tmpOutPath], 120_000);
+      if (!ok || !fs.existsSync(tmpOutPath) || fs.statSync(tmpOutPath).size < 1024) {
+        try {
+          if (fs.existsSync(tmpOutPath)) fs.unlinkSync(tmpOutPath);
+        } catch {}
+        ok = await runFfmpeg(
+          [...baseVideoArgs, '-c:a', 'aac', '-b:a', '128k', tmpOutPath],
+          120_000
+        );
+      }
+
+      if (!ok || !fs.existsSync(tmpOutPath) || fs.statSync(tmpOutPath).size < 1024) {
+        try {
+          if (fs.existsSync(tmpOutPath)) fs.unlinkSync(tmpOutPath);
+        } catch {}
+        return null;
+      }
+
+      fs.renameSync(tmpOutPath, outputPath);
+      return outputPath;
+    } catch {
+      try {
+        if (fs.existsSync(tmpOutPath)) fs.unlinkSync(tmpOutPath);
+      } catch {}
+      return null;
+    } finally {
+      try {
+        if (fs.existsSync(handleFilePath)) fs.unlinkSync(handleFilePath);
+      } catch {}
+      try {
+        if (fs.existsSync(brandFilePath)) fs.unlinkSync(brandFilePath);
+      } catch {}
+    }
+  })();
+
+  watermarkInFlight.set(cacheKey, job);
+  try {
+    return await job;
+  } finally {
+    watermarkInFlight.delete(cacheKey);
+  }
+}
+
+async function generateWatermarkedImage(
+  inputPath: string,
+  authorHandle: string,
+  cacheKey: string,
+  outExt: 'jpg' | 'png' | 'webp'
+): Promise<string | null> {
+  try {
+    fs.mkdirSync(WATERMARK_DIR, { recursive: true });
+  } catch {
+    return null;
+  }
+  const outputPath = path.resolve(WATERMARK_DIR, `${cacheKey}.${outExt}`);
+  if (fs.existsSync(outputPath)) {
+    try {
+      if (fs.statSync(outputPath).size > 512) return outputPath;
+    } catch {}
+  }
+  const cleanHandleRaw = String(authorHandle || '@nexora')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+    .slice(0, 32);
+  const displayHandle = cleanHandleRaw
+    ? cleanHandleRaw.startsWith('@')
+      ? cleanHandleRaw
+      : `@${cleanHandleRaw}`
+    : '@nexora';
+
+  const meta = await probeVideoMeta(inputPath);
+  const iw = meta?.width && meta.width > 0 ? meta.width : 1080;
+  const ih = meta?.height && meta.height > 0 ? meta.height : 1080;
+  const minDim = Math.min(iw, ih);
+  const iconSize = Math.max(36, Math.min(78, Math.round(minDim * 0.08)));
+  const margin = Math.max(14, Math.round(minDim * 0.036));
+  const gap = Math.max(7, Math.round(iconSize * 0.19));
+  const brandFontSize = Math.max(15, Math.min(34, Math.round(iconSize * 0.43)));
+  const handleFontSize = Math.max(12, Math.min(25, Math.round(iconSize * 0.30)));
+  const textTopPad = Math.max(1, Math.round((iconSize - (brandFontSize + handleFontSize + 4)) / 2));
+  const handleOffsetY = textTopPad + brandFontSize + 4;
+  const estimatedTextW = Math.round(
+    Math.max(
+      6 * brandFontSize * 0.68,
+      displayHandle.length * handleFontSize * 0.58
+    )
+  );
+  const badgeW = Math.min(Math.max(iconSize + 40, iw - margin * 2), iconSize + gap + estimatedTextW);
+
+  const iconPath = await ensureRoundedWatermarkIcon(iconSize);
+  if (!iconPath) return null;
+
+  const hasBoldFont = fs.existsSync(WATERMARK_FONT_BOLD);
+  const hasRegFont = fs.existsSync(WATERMARK_FONT_REGULAR);
+  const boldFontOpt = hasBoldFont ? `fontfile=${escapeFfmpegPath(WATERMARK_FONT_BOLD)}:` : '';
+  const regFontOpt = hasRegFont ? `fontfile=${escapeFfmpegPath(WATERMARK_FONT_REGULAR)}:` : boldFontOpt;
+
+  const uid = crypto.randomUUID().replace(/-/g, '').slice(0, 12);
+  const handleFilePath = path.resolve(WATERMARK_DIR, `ihandle-${uid}.txt`);
+  const brandFilePath = path.resolve(WATERMARK_DIR, `ibrand-${uid}.txt`);
+  const tmpOutPath = path.resolve(WATERMARK_DIR, `${cacheKey}.${uid}.tmp.${outExt}`);
+
+  try {
+    fs.writeFileSync(handleFilePath, displayHandle, 'utf8');
+    fs.writeFileSync(brandFilePath, 'NEXORA', 'utf8');
+
+    const xBase = `W-${badgeW}-${margin}`;
+    const yBase = `H-${iconSize}-${margin}`;
+    const xText = `W-${badgeW}-${margin}+${iconSize + gap}`;
+    const yBrand = `H-${iconSize}-${margin}+${textTopPad}`;
+    const yHandle = `H-${iconSize}-${margin}+${handleOffsetY}`;
+
+    const filterComplex = [
+      `[0:v][1:v]overlay=x='${xBase}':y='${yBase}':format=auto[v1]`,
+      `[v1]drawtext=${boldFontOpt}textfile=${escapeFfmpegPath(brandFilePath)}:expansion=none:` +
+        `fontcolor=white@0.95:fontsize=${brandFontSize}:shadowcolor=black@0.8:shadowx=2:shadowy=2:` +
+        `x='${xText}':y='${yBrand}'[v2]`,
+      `[v2]drawtext=${regFontOpt}textfile=${escapeFfmpegPath(handleFilePath)}:expansion=none:` +
+        `fontcolor=white@0.92:fontsize=${handleFontSize}:shadowcolor=black@0.8:shadowx=1:shadowy=1:` +
+        `x='${xText}':y='${yHandle}'[vout]`,
+    ].join(';');
+
+    const ok = await runFfmpeg(
+      ['-y', '-i', inputPath, '-i', iconPath, '-filter_complex', filterComplex, '-map', '[vout]', '-frames:v', '1', tmpOutPath],
+      30_000
+    );
+    if (!ok || !fs.existsSync(tmpOutPath) || fs.statSync(tmpOutPath).size < 512) {
+      try {
+        if (fs.existsSync(tmpOutPath)) fs.unlinkSync(tmpOutPath);
+      } catch {}
+      return null;
+    }
+    fs.renameSync(tmpOutPath, outputPath);
+    return outputPath;
+  } catch {
+    try {
+      if (fs.existsSync(tmpOutPath)) fs.unlinkSync(tmpOutPath);
+    } catch {}
+    return null;
+  } finally {
+    try {
+      if (fs.existsSync(handleFilePath)) fs.unlinkSync(handleFilePath);
+    } catch {}
+    try {
+      if (fs.existsSync(brandFilePath)) fs.unlinkSync(brandFilePath);
+    } catch {}
+  }
+}
 
 function runFfmpeg(args: string[], timeoutMs = 120_000): Promise<boolean> {
   return new Promise((resolve) => {
@@ -4852,6 +5174,137 @@ async function createServer() {
     return res.json(buildCreatorDirectory(actorKey, authUser?.handle));
   });
 
+  app.get('/api/creators/:handle', (req, res) => {
+    syncUsersFromDisk();
+    const authUser = getAuthUser(req);
+    const actorKey = getActorKey(req, authUser);
+    const rawParam = decodeURIComponent(String(req.params.handle || '')).trim();
+    if (!rawParam) {
+      return res.status(400).json({ error: 'Identifiant créateur manquant.' });
+    }
+    const targetHandle = normalizeCreatorHandle(rawParam);
+    const targetLower = targetHandle.toLowerCase();
+    const selfLower = authUser?.handle?.toLowerCase();
+    const isSelf = Boolean(selfLower && selfLower === targetLower);
+
+    // 1. Gather real creator metadata from owner account, registered creators, or public feed
+    const isOwnerTarget = Boolean(
+      targetLower === '@nexora' && cachedUsers.ownerAccount
+    );
+    const registeredCreator = Object.values(cachedUsers.creators).find(
+      (acct) => acct.handle.toLowerCase() === targetLower
+    );
+    const creatorPublicVideosRaw = cachedFeed.filter(
+      (vid) =>
+        vid.authorHandle.toLowerCase() === targetLower &&
+        (!vid.visibility || vid.visibility === 'everyone' || isSelf) &&
+        !vid.isHiddenByAdmin
+    );
+    const firstPublicVid = creatorPublicVideosRaw[0];
+
+    if (!isOwnerTarget && !registeredCreator && !firstPublicVid) {
+      return res.status(404).json({ error: 'Profil introuvable sur NEXORA.' });
+    }
+
+    // 2. Real follower & following counts computed strictly from persisted social graph
+    let followersCount = 0;
+    const followerKeys = new Set<string>();
+    for (const [fKey, list] of Object.entries(cachedInteractions.userFollows || {})) {
+      if ((list || []).some((h) => h.toLowerCase() === targetLower)) {
+        followerKeys.add(fKey.toLowerCase());
+      }
+    }
+    followersCount = followerKeys.size;
+
+    const targetFollowingHandles = new Set(
+      (cachedInteractions.userFollows?.[targetLower] || []).map((h) => h.toLowerCase())
+    );
+    const followingCount = targetFollowingHandles.size;
+
+    const actorFollowsSet = new Set(
+      (cachedInteractions.userFollows?.[actorKey] || []).map((h) => h.toLowerCase())
+    );
+    const actorUnfollowsSet = new Set(
+      (cachedInteractions.userUnfollows?.[actorKey] || []).map((h) => h.toLowerCase())
+    );
+    const actorFriendsSet = new Set(
+      (cachedInteractions.userFriends?.[actorKey] || []).map((h) => h.toLowerCase())
+    );
+    const isFollowing =
+      actorFollowsSet.has(targetLower) ||
+      Boolean(firstPublicVid?.isFollowed && !actorUnfollowsSet.has(targetLower));
+    const isFriend = actorFriendsSet.has(targetLower);
+    const isFollower = Boolean(
+      selfLower &&
+        (cachedInteractions.userFollows?.[targetLower] || []).some(
+          (h) => h.toLowerCase() === selfLower
+        )
+    );
+
+    const displayName = isOwnerTarget
+      ? cachedUsers.ownerAccount?.displayName || 'NEXORA'
+      : registeredCreator?.displayName || firstPublicVid?.authorName || targetHandle;
+    const bio = isOwnerTarget
+      ? cachedUsers.ownerAccount?.bio || 'Compte officiel NEXORA'
+      : registeredCreator?.bio || (firstPublicVid?.isOwner ? 'Compte officiel NEXORA' : '');
+    const avatarUrl = isOwnerTarget
+      ? cachedUsers.ownerAccount?.avatarUrl || firstPublicVid?.authorAvatar
+      : registeredCreator?.avatarUrl || firstPublicVid?.authorAvatar;
+    const isVerified = isOwnerTarget
+      ? true
+      : Boolean(registeredCreator?.isVerified || firstPublicVid?.authorVerified || firstPublicVid?.isOwner);
+    const isProfessional = isOwnerTarget
+      ? true
+      : Boolean(registeredCreator?.isProfessional || firstPublicVid?.authorIsPro || firstPublicVid?.isOwner);
+    const proCategory = isOwnerTarget
+      ? cachedUsers.ownerAccount?.proCategory || 'Propriétaire & Fondateur'
+      : registeredCreator?.proCategory || 'Créateur vidéo';
+
+    const projectedVideos = creatorPublicVideosRaw
+      .slice()
+      .sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0))
+      .map((v) => projectVideoForActor(v, actorKey));
+
+    const totalLikes = projectedVideos.reduce((sum, v) => sum + (v.likesCount || 0), 0);
+
+    // Build creator's real directory context (for Abonnés / Abonnements lists inside modal)
+    const dir = buildCreatorDirectory(actorKey, authUser?.handle);
+    const dirByHandle = new Map(dir.people.map((p) => [p.handle.toLowerCase(), p]));
+    const followersList = Array.from(followerKeys)
+      .map((h) => dirByHandle.get(h))
+      .filter((p): p is CreatorDirectoryItem => Boolean(p));
+    const followingList = Array.from(targetFollowingHandles)
+      .map((h) => dirByHandle.get(h))
+      .filter((p): p is CreatorDirectoryItem => Boolean(p));
+
+    const profile: CreatorDirectoryItem = {
+      handle: isOwnerTarget ? '@nexora' : registeredCreator?.handle || firstPublicVid?.authorHandle || targetHandle,
+      displayName,
+      bio,
+      avatarUrl,
+      isVerified,
+      isProfessional,
+      proCategory,
+      isOwner: isOwnerTarget || Boolean(firstPublicVid?.isOwner),
+      followersCount,
+      isFollowing,
+      isFollower,
+      isFriend,
+    };
+
+    return res.json({
+      profile,
+      isSelf,
+      followersCount,
+      followingCount,
+      totalLikes,
+      videosCount: projectedVideos.length,
+      videos: projectedVideos,
+      followersList,
+      followingList,
+    });
+  });
+
   app.post('/api/social/follow', (req, res) => {
     const authUser = getAuthUser(req);
     const actorKey = getActorKey(req, authUser);
@@ -4894,11 +5347,13 @@ async function createServer() {
     saveInteractionsToDisk(cachedInteractions);
 
     const summary = buildCreatorDirectory(actorKey, authUser?.handle);
+    const targetFollowersCount = getCreatorRealFollowers(targetHandle);
     return res.json({
       ok: true,
       handle: targetHandle,
       isFollowing: followed,
       isFriend: (cachedInteractions.userFriends?.[actorKey] || []).includes(targetLower),
+      targetFollowersCount,
       ...summary,
     });
   });
@@ -5355,8 +5810,8 @@ async function createServer() {
     return res.json(projectVideoForActor(updatedVideo!, actorKey));
   });
 
-  // Direct video/media attachment download endpoint
-  app.get('/api/feed/:id/download', (req, res) => {
+  // Direct video/media attachment download endpoint with TikTok-style NEXORA logo watermark
+  app.get('/api/feed/:id/download', async (req, res) => {
     const id = req.params.id.replace(/[^a-zA-Z0-9_-]/g, '');
     const video = cachedFeed.find((v) => v.id === id);
     const authUser = getAuthUser(req);
@@ -5368,15 +5823,42 @@ async function createServer() {
       return res.status(403).json({ error: 'Accès refusé : cette publication est privée.' });
     }
 
+    const safeAuthorSlug = (video.authorHandle || 'nexora')
+      .replace(/^@/, '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 24) || 'nexora';
+    const handleHash = crypto
+      .createHash('sha1')
+      .update(`${WATERMARK_VERSION}:${video.authorHandle || '@nexora'}`)
+      .digest('hex')
+      .slice(0, 10);
+
     if (video.videoUrl && video.videoUrl.startsWith('/api/media/')) {
       const filename = video.videoUrl.slice('/api/media/'.length);
       if (/^[a-f0-9-]+\.(mp4|webm|mov|jpg|png|webp|gif)$/.test(filename)) {
         const filePath = path.resolve(UPLOADS_DIR, filename);
         if (filePath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(filePath)) {
-          const ext = filename.split('.').pop() || 'mp4';
+          const ext = (filename.split('.').pop() || 'mp4').toLowerCase();
+          if (ext === 'mp4' || ext === 'webm' || ext === 'mov') {
+            const cacheKey = `wm-vid-${filename.replace(/[^a-zA-Z0-9_-]/g, '_')}-${handleHash}`;
+            const wmPath = await generateWatermarkedVideo(
+              filePath,
+              video.authorHandle || '@nexora',
+              cacheKey
+            );
+            if (wmPath && fs.existsSync(wmPath)) {
+              res.setHeader('Content-Type', 'video/mp4');
+              res.setHeader('Cache-Control', 'private, max-age=3600');
+              res.setHeader(
+                'Content-Disposition',
+                `attachment; filename="nexora-${safeAuthorSlug}-${id}.mp4"`
+              );
+              return res.sendFile(wmPath);
+            }
+          }
           res.setHeader(
             'Content-Disposition',
-            `attachment; filename="nexora-${id}.${ext}"`
+            `attachment; filename="nexora-${safeAuthorSlug}-${id}.${ext}"`
           );
           return res.sendFile(filePath);
         }
@@ -5388,10 +5870,27 @@ async function createServer() {
       if (/^[a-f0-9-]+\.(mp4|webm|mov|jpg|png|webp|gif)$/.test(filename)) {
         const filePath = path.resolve(UPLOADS_DIR, filename);
         if (filePath.startsWith(UPLOADS_DIR + path.sep) && fs.existsSync(filePath)) {
-          const ext = filename.split('.').pop() || 'jpg';
+          const ext = (filename.split('.').pop() || 'jpg').toLowerCase();
+          if (ext === 'jpg' || ext === 'png' || ext === 'webp') {
+            const cacheKey = `wm-img-${filename.replace(/[^a-zA-Z0-9_-]/g, '_')}-${handleHash}`;
+            const wmImgPath = await generateWatermarkedImage(
+              filePath,
+              video.authorHandle || '@nexora',
+              cacheKey,
+              ext
+            );
+            if (wmImgPath && fs.existsSync(wmImgPath)) {
+              res.setHeader('Cache-Control', 'private, max-age=3600');
+              res.setHeader(
+                'Content-Disposition',
+                `attachment; filename="nexora-${safeAuthorSlug}-${id}.${ext}"`
+              );
+              return res.sendFile(wmImgPath);
+            }
+          }
           res.setHeader(
             'Content-Disposition',
-            `attachment; filename="nexora-${id}.${ext}"`
+            `attachment; filename="nexora-${safeAuthorSlug}-${id}.${ext}"`
           );
           return res.sendFile(filePath);
         }
@@ -5402,7 +5901,7 @@ async function createServer() {
       res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
       res.setHeader(
         'Content-Disposition',
-        `attachment; filename="nexora-${id}.svg"`
+        `attachment; filename="nexora-${safeAuthorSlug}-${id}.svg"`
       );
       return res.send(video.svgMarkup);
     }
@@ -7243,6 +7742,8 @@ async function createServer() {
         peakViewers: room.peakViewers,
         likesCount: room.likesCount,
         totalGiftUsd: room.totalGiftUsd,
+        uniqueViewsCount: room.uniqueViewerIds.size,
+        totalViewEarningsUsd: Math.round(room.totalViewEarningsUsd * 100) / 100,
       };
       if (room.activeGame?.timer) {
         clearTimeout(room.activeGame.timer);
@@ -7385,6 +7886,8 @@ async function createServer() {
           startedAt: Date.now(),
           likesCount: 0,
           totalGiftUsd: 0,
+          totalViewEarningsUsd: 0,
+          uniqueViewerIds: new Set(),
           peakViewers: 0,
           viewers: new Map(),
           chatHistory: [],
@@ -7398,6 +7901,8 @@ async function createServer() {
             viewerCount: 0,
             likesCount: 0,
             totalGiftUsd: 0,
+            uniqueViewsCount: 0,
+            totalViewEarningsUsd: 0,
             chatHistory: [],
             hostName: room.hostName,
             hostHandle: room.hostHandle,
@@ -7431,6 +7936,8 @@ async function createServer() {
                 peakViewers: currentRoom.peakViewers,
                 likesCount: currentRoom.likesCount,
                 totalGiftUsd: currentRoom.totalGiftUsd,
+                uniqueViewsCount: currentRoom.uniqueViewerIds.size,
+                totalViewEarningsUsd: Math.round(currentRoom.totalViewEarningsUsd * 100) / 100,
               },
             })
           );
@@ -7452,6 +7959,64 @@ async function createServer() {
         }
         client.joinedRoomId = room.roomId;
 
+        // Automatic LIVE view earning per unique spectator
+        const viewerKey = client.user ? client.user.handle.toLowerCase() : clientId;
+        if (
+          clientId !== room.hostClientId &&
+          !room.uniqueViewerIds.has(viewerKey) &&
+          cachedPlatformRules.autoPayoutEnabled !== false
+        ) {
+          room.uniqueViewerIds.add(viewerKey);
+          const liveRpm = Math.max(0, cachedPlatformRules.liveRpmUsdPer1000Viewers ?? 1.2);
+          const viewDeltaUsd = Math.round(((1 / 1000) * liveRpm) * 10000) / 10000;
+          if (viewDeltaUsd > 0) {
+            room.totalViewEarningsUsd = Math.round((room.totalViewEarningsUsd + viewDeltaUsd) * 10000) / 10000;
+            try {
+              const hostHandleNorm = normalizeCreatorHandle(room.hostHandle);
+              const curLedger = getCreatorLedgerReadOnly(
+                hostHandleNorm,
+                room.hostName,
+                room.countryCode
+              );
+              const liveRowId = `live-views-${room.roomId}`;
+              const existingIdx = curLedger.history.findIndex((h) => h.id === liveRowId);
+              const row = {
+                id: liveRowId,
+                date: formatNowFr(),
+                sourceLabel: `Gains vues LIVE (${room.uniqueViewerIds.size} spectateurs uniques)`,
+                amountUsd: Math.round(room.totalViewEarningsUsd * 100) / 100,
+                paymentMethodName: 'Paiement auto LIVE',
+                kind: 'earning' as const,
+                status: 'Confirmé' as const,
+              };
+              const nextHistory =
+                existingIdx >= 0
+                  ? curLedger.history.map((h, i) => (i === existingIdx ? row : h))
+                  : [row, ...curLedger.history].slice(0, 150);
+              cachedCreatorLedgers[hostHandleNorm] = {
+                ...curLedger,
+                balanceUsd: Math.round((curLedger.balanceUsd + viewDeltaUsd) * 10000) / 10000,
+                videoRewardsUsd: Math.round((curLedger.videoRewardsUsd + viewDeltaUsd) * 10000) / 10000,
+                history: nextHistory,
+              };
+              saveCreatorLedgersToDisk(cachedCreatorLedgers);
+            } catch {
+              // Never block live join on ledger write
+            }
+          }
+          if (room.hostWs.readyState === WebSocket.OPEN) {
+            room.hostWs.send(
+              JSON.stringify({
+                type: 'live:earnings',
+                roomId: room.roomId,
+                uniqueViewsCount: room.uniqueViewerIds.size,
+                totalViewEarningsUsd: Math.round(room.totalViewEarningsUsd * 100) / 100,
+                totalGiftUsd: room.totalGiftUsd,
+              })
+            );
+          }
+        }
+
         const joinerName = client.user?.displayName || 'Un spectateur';
         const joinerHandle = client.user?.handle || '@invite';
         const joinMsg: LiveChatMessage = {
@@ -7470,6 +8035,8 @@ async function createServer() {
             viewerCount: room.viewers.size,
             likesCount: room.likesCount,
             totalGiftUsd: room.totalGiftUsd,
+            uniqueViewsCount: room.uniqueViewerIds.size,
+            totalViewEarningsUsd: Math.round(room.totalViewEarningsUsd * 100) / 100,
             chatHistory: room.chatHistory,
             previewFrame: room.previewFrame,
             hostName: room.hostName,
@@ -9280,6 +9847,12 @@ async function createServer() {
         return Number.isFinite(n)
           ? Math.round(Math.min(20, Math.max(0.05, n)) * 100) / 100
           : cachedPlatformRules.rpmUsdPer1000QualifiedViews ?? 0.85;
+      })(),
+      liveRpmUsdPer1000Viewers: (() => {
+        const n = Number(body.liveRpmUsdPer1000Viewers);
+        return Number.isFinite(n)
+          ? Math.round(Math.min(30, Math.max(0.05, n)) * 100) / 100
+          : cachedPlatformRules.liveRpmUsdPer1000Viewers ?? 1.2;
       })(),
       qualifiedViewRatio: (() => {
         const n = Number(body.qualifiedViewRatio);

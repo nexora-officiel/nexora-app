@@ -16,6 +16,8 @@ export interface LiveEndedSummary {
   peakViewers: number;
   likesCount: number;
   totalGiftUsd: number;
+  uniqueViewsCount?: number;
+  totalViewEarningsUsd?: number;
 }
 
 export interface LiveGiftEvent {
@@ -71,6 +73,8 @@ export type LiveSignalMessage = {
   viewerCount?: number;
   likesCount?: number;
   totalGiftUsd?: number;
+  uniqueViewsCount?: number;
+  totalViewEarningsUsd?: number;
   count?: number;
   chatHistory?: LiveChatMessage[];
   previewFrame?: string;
@@ -124,6 +128,8 @@ export function useLiveSocket(enabled = true) {
   const [activeViewerCount, setActiveViewerCount] = useState<number>(0);
   const [activeLikesCount, setActiveLikesCount] = useState<number>(0);
   const [activeTotalGiftUsd, setActiveTotalGiftUsd] = useState<number>(0);
+  const [activeUniqueViewsCount, setActiveUniqueViewsCount] = useState<number>(0);
+  const [activeViewEarningsUsd, setActiveViewEarningsUsd] = useState<number>(0);
   const [lastGiftEvent, setLastGiftEvent] = useState<LiveGiftEvent | null>(null);
   const [lastLikeEvent, setLastLikeEvent] = useState<LiveLikeEvent | null>(null);
   const [activeGoal, setActiveGoal] = useState<LiveGoalState | null>(null);
@@ -178,6 +184,12 @@ export function useLiveSocket(enabled = true) {
             if (typeof data.totalGiftUsd === 'number') {
               setActiveTotalGiftUsd(data.totalGiftUsd);
             }
+            if (typeof data.uniqueViewsCount === 'number') {
+              setActiveUniqueViewsCount(data.uniqueViewsCount);
+            }
+            if (typeof data.totalViewEarningsUsd === 'number') {
+              setActiveViewEarningsUsd(data.totalViewEarningsUsd);
+            }
             if (Array.isArray(data.chatHistory)) {
               setChatMessages(data.chatHistory);
             }
@@ -187,6 +199,16 @@ export function useLiveSocket(enabled = true) {
             setLastGameResult(null);
             setEndedSummary(null);
             signalHandlersRef.current.forEach((fn) => fn(data));
+          } else if (data.type === 'live:earnings') {
+            if (typeof data.uniqueViewsCount === 'number') {
+              setActiveUniqueViewsCount(data.uniqueViewsCount);
+            }
+            if (typeof data.totalViewEarningsUsd === 'number') {
+              setActiveViewEarningsUsd(data.totalViewEarningsUsd);
+            }
+            if (typeof data.totalGiftUsd === 'number') {
+              setActiveTotalGiftUsd(data.totalGiftUsd);
+            }
           } else if (data.type === 'live:goal') {
             setActiveGoal(data.goal || null);
             signalHandlersRef.current.forEach((fn) => fn(data));
@@ -321,6 +343,8 @@ export function useLiveSocket(enabled = true) {
     setActiveViewerCount(0);
     setActiveLikesCount(0);
     setActiveTotalGiftUsd(0);
+    setActiveUniqueViewsCount(0);
+    setActiveViewEarningsUsd(0);
     setLastGiftEvent(null);
     setLastLikeEvent(null);
     setActiveGoal(null);
@@ -338,6 +362,8 @@ export function useLiveSocket(enabled = true) {
     activeViewerCount,
     activeLikesCount,
     activeTotalGiftUsd,
+    activeUniqueViewsCount,
+    activeViewEarningsUsd,
     activeGoal,
     activePoll,
     activeGame,

@@ -129,6 +129,7 @@ export function OwnerEarningsView({
     minFollowersForLive?: number;
     minVideoDurationForPayoutSec: number;
     rpmUsdPer1000QualifiedViews: number;
+    liveRpmUsdPer1000Viewers?: number;
     minWithdrawUsd: number;
     payoutDayOfMonth: number;
     autoPayoutEnabled: boolean;
@@ -700,6 +701,23 @@ export function OwnerEarningsView({
                         setRulesDraft({
                           ...rulesDraft,
                           minFollowersForLive: Number(e.target.value),
+                        })
+                      }
+                      className="w-full h-9 px-2.5 rounded-lg border border-neutral-300 bg-white text-black"
+                    />
+                  </label>
+                  <label className="space-y-1">
+                    <span className="text-neutral-600">RPM LIVE ($ / 1 000 vues)</span>
+                    <input
+                      type="number"
+                      step="0.05"
+                      min="0.05"
+                      max="30"
+                      value={rulesDraft.liveRpmUsdPer1000Viewers ?? 1.2}
+                      onChange={(e) =>
+                        setRulesDraft({
+                          ...rulesDraft,
+                          liveRpmUsdPer1000Viewers: Number(e.target.value),
                         })
                       }
                       className="w-full h-9 px-2.5 rounded-lg border border-neutral-300 bg-white text-black"

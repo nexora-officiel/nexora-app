@@ -1,14 +1,17 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Ban,
   Bell,
   BellOff,
   Check,
+  Copy,
+  Flag,
   Link2,
   MessageCircle,
+  MoreHorizontal,
   Play,
   Share2,
-  UserPlus,
   X,
 } from 'lucide-react';
 import { CreatorDirectoryItem, VideoPost } from '../types/nexora';
@@ -17,17 +20,34 @@ import { TTVideosSortIcon } from './TikTokIcons';
 import { buildAdaptiveMediaUrl } from '../utils/videoEngine';
 import { useBackHandler } from '../utils/backNavigation';
 import { SocialConnectionsModal } from './ExplorePages';
+import { apiFetch } from '../utils/apiClient';
 
 interface PublicCreatorProfilePageProps {
   creatorHandle: string;
   videos: VideoPost[];
   people: CreatorDirectoryItem[];
+  currentUserHandle?: string;
   originVideoId?: string;
   onClose: () => void;
   onSelectVideo: (videoId: string) => void;
   onToggleFollow: (handle: string, followed: boolean, fallbackVideoId?: string) => void;
+  onOpenCreatorProfile?: (handle: string) => void;
   onStartChat?: (person: CreatorDirectoryItem) => void;
   onShareVideo?: (video: VideoPost) => void;
+  blockedHandles?: string[];
+  onBlockHandle?: (handle: string) => void;
+}
+
+interface RemoteCreatorProfileResponse {
+  profile: CreatorDirectoryItem;
+  isSelf: boolean;
+  followersCount: number;
+  followingCount: number;
+  totalLikes: number;
+  videosCount: number;
+  videos: VideoPost[];
+  followersList?: CreatorDirectoryItem[];
+  followingList?: CreatorDirectoryItem[];
 }
 
 function formatCompact(n: number): string {
@@ -40,17 +60,21 @@ export function PublicCreatorProfilePage({
   creatorHandle,
   videos,
   people,
+  currentUserHandle,
   originVideoId,
   onClose,
   onSelectVideo,
   onToggleFollow,
+  onOpenCreatorProfile,
   onStartChat,
   onShareVideo,
+  blockedHandles = [],
+  onBlockHandle,
 }: PublicCreatorProfilePageProps) {
-  const handleLower = creatorHandle.toLowerCase();
   const normalizedHandle = creatorHandle.startsWith('@')
     ? creatorHandle
     : `@${creatorHandle}`;
+  const handleLower = normalizedHandle.toLowerCase();
 
   const [sortMode, setSortMode] = useState<'recent' | 'views'>('recent');
   const [sortBarOpen, setSortBarOpen] = useState(false);
@@ -65,11 +89,71 @@ export function PublicCreatorProfilePage({
   });
   const [previewVideo, setPreviewVideo] = useState<VideoPost | null>(null);
   const [socialModalTab, setSocialModalTab] = useState<'following' | 'followers' | 'likes' | null>(null);
+  const [optionsMenuOpen, setOptionsMenuOpen] = useState(false);
+  const [profileToast, setProfileToast] = useState<string | null>(null);
+  const [remoteData, setRemoteData] = useState<RemoteCreatorProfileResponse | null>(null);
+  const [loadingRemote, setLoadingRemote] = useState(false);
+  const [remoteNotFound, setRemoteNotFound] = useState(false);
+  const [followOverride, setFollowOverride] = useState<{
+    handleLower: string;
+    isFollowing: boolean;
+    delta: number;
+  } | null>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const isBlocked = blockedHandles.some((h) => h.toLowerCase() === handleLower);
 
+  const showProfileToast = (msg: string) => {
+    setProfileToast(msg);
+    window.setTimeout(() => setProfileToast(null), 2400);
+  };
+
+  useBackHandler(optionsMenuOpen, () => setOptionsMenuOpen(false));
   useBackHandler(Boolean(previewVideo), () => setPreviewVideo(null));
-  useBackHandler(!previewVideo, onClose);
+  useBackHandler(!previewVideo && !optionsMenuOpen, onClose);
+
+  useEffect(() => {
+    let active = true;
+    setRemoteData(null);
+    setRemoteNotFound(false);
+    setFollowOverride(null);
+    setLoadingRemote(true);
+    try {
+      setNotifyEnabled(
+        window.localStorage.getItem(`nexora_creator_bell_${handleLower}`) === '1'
+      );
+    } catch {
+      setNotifyEnabled(false);
+    }
+    scrollRef.current?.scrollTo({ top: 0 });
+    setScrolled(false);
+
+    apiFetch(`/api/creators/${encodeURIComponent(normalizedHandle)}`, {
+      cache: 'no-store',
+    })
+      .then(async (res) => {
+        if (!active) return;
+        if (res.status === 404) {
+          setRemoteNotFound(true);
+          return;
+        }
+        if (!res.ok) return;
+        const ct = res.headers.get('content-type') || '';
+        if (!ct.includes('application/json')) return;
+        const json = (await res.json()) as RemoteCreatorProfileResponse;
+        if (active && json?.profile) {
+          setRemoteData(json);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setLoadingRemote(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [normalizedHandle, handleLower]);
 
   const pinnedSet = useMemo(() => {
     try {
@@ -82,13 +166,21 @@ export function PublicCreatorProfilePage({
   }, [handleLower]);
 
   const creatorVideos = useMemo(() => {
-    const base = videos.filter(
+    const localBase = videos.filter(
       (v) =>
         v.authorHandle.toLowerCase() === handleLower &&
         (!v.visibility || v.visibility === 'everyone') &&
         !v.isHiddenByAdmin &&
         Boolean(v.videoUrl || v.imageUrl)
     );
+    const mergedMap = new Map<string, VideoPost>();
+    for (const v of remoteData?.videos || []) {
+      if (v.videoUrl || v.imageUrl) mergedMap.set(v.id, v);
+    }
+    for (const v of localBase) {
+      mergedMap.set(v.id, v);
+    }
+    const base = Array.from(mergedMap.values());
     const sorted = [...base].sort((a, b) => {
       const aPin = a.isPinned || pinnedSet.has(a.id) ? 1 : 0;
       const bPin = b.isPinned || pinnedSet.has(b.id) ? 1 : 0;
@@ -97,12 +189,13 @@ export function PublicCreatorProfilePage({
       return (b.createdAt || 0) - (a.createdAt || 0);
     });
     return sorted;
-  }, [videos, handleLower, sortMode, pinnedSet]);
+  }, [videos, remoteData, handleLower, sortMode, pinnedSet]);
 
-  const creatorPerson = useMemo(
+  const localPerson = useMemo(
     () => people.find((p) => p.handle.toLowerCase() === handleLower),
     [people, handleLower]
   );
+  const creatorPerson = remoteData?.profile ?? localPerson;
 
   const firstVid = creatorVideos[0];
   const displayName =
@@ -112,9 +205,38 @@ export function PublicCreatorProfilePage({
   const isVerified = Boolean(
     creatorPerson?.isVerified || firstVid?.authorVerified || firstVid?.isOwner
   );
-  const isFollowed = Boolean(creatorPerson?.isFollowing ?? firstVid?.isFollowed);
-  const totalLikes = creatorVideos.reduce((s, v) => s + v.likesCount, 0);
-  const followersCount = creatorPerson?.followersCount ?? 0;
+  const isSelf = Boolean(
+    remoteData?.isSelf ||
+      (currentUserHandle && currentUserHandle.toLowerCase() === handleLower)
+  );
+  const baseIsFollowed = Boolean(
+    localPerson?.isFollowing ?? remoteData?.profile?.isFollowing ?? firstVid?.isFollowed
+  );
+  const activeOverride =
+    followOverride && followOverride.handleLower === handleLower
+      ? followOverride
+      : null;
+  const isFollowed = activeOverride ? activeOverride.isFollowing : baseIsFollowed;
+  const baseFollowers =
+    localPerson?.followersCount !== undefined && !remoteData
+      ? localPerson.followersCount
+      : (remoteData?.followersCount ?? localPerson?.followersCount ?? 0);
+  const followersCount = Math.max(
+    0,
+    baseFollowers + (activeOverride ? activeOverride.delta : 0)
+  );
+  const followingCount = remoteData?.followingCount ?? 0;
+  const totalLikes =
+    creatorVideos.length > 0
+      ? creatorVideos.reduce((s, v) => s + v.likesCount, 0)
+      : (remoteData?.totalLikes ?? 0);
+
+  const handleFollowPress = () => {
+    const next = !isFollowed;
+    const baseDelta = next ? (baseIsFollowed ? 0 : 1) : baseIsFollowed ? -1 : 0;
+    setFollowOverride({ handleLower, isFollowing: next, delta: baseDelta });
+    onToggleFollow(normalizedHandle, next, firstVid?.id);
+  };
 
   const savedProfileLink = useMemo(() => {
     try {
@@ -209,17 +331,19 @@ export function PublicCreatorProfilePage({
                   <NexoraAvatarCrest size={26} />
                 )}
               </div>
-              <button
-                type="button"
-                onClick={() => onToggleFollow(normalizedHandle, !isFollowed, firstVid?.id)}
-                className={`h-8 px-4 rounded-full text-xs font-bold shrink-0 cursor-pointer transition-colors ${
-                  isFollowed
-                    ? 'bg-[#1c1c24] text-white hover:bg-[#2a2a35]'
-                    : 'bg-[#FE2C55] text-white hover:bg-[#e8244b]'
-                }`}
-              >
-                {isFollowed ? 'Abonné(e)' : 'Suivre'}
-              </button>
+              {!isSelf && (
+                <button
+                  type="button"
+                  onClick={handleFollowPress}
+                  className={`h-8 px-4 rounded-full text-xs font-bold shrink-0 cursor-pointer transition-colors ${
+                    isFollowed
+                      ? 'bg-[#1c1c24] text-white hover:bg-[#2a2a35]'
+                      : 'bg-[#FE2C55] text-white hover:bg-[#e8244b]'
+                  }`}
+                >
+                  {isFollowed ? 'Abonné(e)' : 'Suivre'}
+                </button>
+              )}
             </>
           )}
         </div>
@@ -282,14 +406,18 @@ export function PublicCreatorProfilePage({
             <p className="text-[13px] font-medium text-neutral-400">{normalizedHandle}</p>
           </div>
 
-          {/* Centered 3 stats row: Vidéos | Abonnés | J'aime */}
+          {/* Centered 3 stats row: Abonnements | Abonnés | J'aime (TikTok layout) */}
           <div className="flex items-center justify-center gap-7 pt-1">
-            <div className="flex flex-col items-center">
+            <button
+              type="button"
+              onClick={() => setSocialModalTab('following')}
+              className="flex flex-col items-center cursor-pointer active:opacity-70"
+            >
               <span className="font-display font-extrabold text-[18px] text-white tabular-nums">
-                {creatorVideos.length}
+                {formatCompact(followingCount)}
               </span>
-              <span className="text-[12px] text-neutral-400">Vidéos</span>
-            </div>
+              <span className="text-[12px] text-neutral-400">Abonnements</span>
+            </button>
             <button
               type="button"
               onClick={() => setSocialModalTab('followers')}
@@ -312,20 +440,30 @@ export function PublicCreatorProfilePage({
             </button>
           </div>
 
-          {/* Action Row: Suivre | Message | +👤 */}
+          {/* Action Row: Suivre | Message | Partager */}
           <div className="w-full max-w-xs flex items-center justify-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => onToggleFollow(normalizedHandle, !isFollowed, firstVid?.id)}
-              className={`flex-1 h-10 rounded-xl text-[14px] font-bold cursor-pointer transition-colors ${
-                isFollowed
-                  ? 'bg-[#1c1c24] text-white hover:bg-[#2a2a35] border border-white/10'
-                  : 'bg-[#FE2C55] text-white hover:bg-[#e8244b]'
-              }`}
-            >
-              {isFollowed ? 'Abonné(e)' : 'Suivre'}
-            </button>
-            {onStartChat && creatorPerson && (
+            {!isSelf ? (
+              <button
+                type="button"
+                onClick={handleFollowPress}
+                className={`flex-1 h-10 rounded-xl text-[14px] font-bold cursor-pointer transition-colors ${
+                  isFollowed
+                    ? 'bg-[#1c1c24] text-white hover:bg-[#2a2a35] border border-white/10'
+                    : 'bg-[#FE2C55] text-white hover:bg-[#e8244b]'
+                }`}
+              >
+                {isFollowed ? 'Abonné(e)' : 'Suivre'}
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex-1 h-10 rounded-xl bg-[#1c1c24] text-white border border-white/10 text-[14px] font-bold cursor-pointer"
+              >
+                Mon profil
+              </button>
+            )}
+            {!isSelf && onStartChat && creatorPerson && (
               <button
                 type="button"
                 onClick={() => {
@@ -340,11 +478,11 @@ export function PublicCreatorProfilePage({
             )}
             <button
               type="button"
-              onClick={() => void handleShareProfile()}
-              aria-label="Partager ce créateur"
+              onClick={() => setOptionsMenuOpen(true)}
+              aria-label="Plus d'options"
               className="w-10 h-10 rounded-xl bg-[#1c1c24] hover:bg-[#2a2a35] border border-white/10 text-white flex items-center justify-center shrink-0 cursor-pointer"
             >
-              <UserPlus className="w-4 h-4" />
+              <MoreHorizontal className="w-4 h-4" />
             </button>
           </div>
 
@@ -416,8 +554,12 @@ export function PublicCreatorProfilePage({
 
         {/* Tight 3-column 3:4 Video Grid */}
         {creatorVideos.length === 0 ? (
-          <div className="py-16 text-center text-sm text-neutral-400">
-            Aucune vidéo publique pour le moment.
+          <div className="py-16 px-6 text-center text-sm text-neutral-400">
+            {loadingRemote
+              ? 'Chargement du profil...'
+              : remoteNotFound && !localPerson
+                ? 'Ce compte est introuvable ou a été supprimé.'
+                : 'Aucune vidéo publique pour le moment.'}
           </div>
         ) : (
           <div className="grid grid-cols-3 gap-[2px] bg-black pt-[2px]">
@@ -568,9 +710,137 @@ export function PublicCreatorProfilePage({
           totalLikes={totalLikes}
           videosCount={creatorVideos.length}
           people={people}
+          followingListOverride={remoteData?.followingList}
+          followersListOverride={remoteData?.followersList}
           onClose={() => setSocialModalTab(null)}
+          onSelectAccount={(h) => {
+            setSocialModalTab(null);
+            if (onOpenCreatorProfile) {
+              onOpenCreatorProfile(h);
+            }
+          }}
           onToggleFollowHandle={(h, f) => onToggleFollow(h, f)}
         />
+      )}
+      {optionsMenuOpen && (
+        <div
+          onClick={() => setOptionsMenuOpen(false)}
+          className="fixed inset-0 z-[75] bg-black/70 backdrop-blur-[2px] flex items-end justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-[#121216] border-t sm:border border-white/10 text-white rounded-t-3xl sm:rounded-3xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-3 shadow-2xl animate-sheet-up"
+          >
+            <div className="sm:hidden w-10 h-1 rounded-full bg-white/20 mx-auto" />
+            <div className="px-1 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="font-display font-bold text-sm text-white truncate">
+                  {displayName}
+                </p>
+                <p className="text-[11px] text-neutral-400 truncate">{normalizedHandle}</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOptionsMenuOpen(false)}
+                aria-label="Fermer"
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="rounded-2xl bg-[#1c1c24] border border-white/10 overflow-hidden divide-y divide-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  setOptionsMenuOpen(false);
+                  void handleShareProfile();
+                }}
+                className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-white hover:bg-white/5 cursor-pointer"
+              >
+                <Share2 className="w-4 h-4 text-neutral-200" />
+                <span>Partager le profil</span>
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  setOptionsMenuOpen(false);
+                  const url = `${window.location.origin}/?u=${encodeURIComponent(normalizedHandle)}`;
+                  try {
+                    await navigator.clipboard.writeText(url);
+                    showProfileToast('Lien du profil copié !');
+                  } catch {
+                    showProfileToast('Copie impossible sur cet appareil.');
+                  }
+                }}
+                className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-white hover:bg-white/5 cursor-pointer"
+              >
+                <Copy className="w-4 h-4 text-neutral-200" />
+                <span>Copier le lien</span>
+              </button>
+              {!isSelf && onBlockHandle && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOptionsMenuOpen(false);
+                    onBlockHandle(normalizedHandle);
+                    showProfileToast(
+                      isBlocked ? `${normalizedHandle} débloqué` : `${normalizedHandle} bloqué`
+                    );
+                  }}
+                  className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-white hover:bg-white/5 cursor-pointer"
+                >
+                  <Ban className="w-4 h-4 text-amber-400" />
+                  <span>{isBlocked ? 'Débloquer ce compte' : 'Bloquer ce compte'}</span>
+                </button>
+              )}
+              {!isSelf && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setOptionsMenuOpen(false);
+                    try {
+                      const res = await apiFetch('/api/reports', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          targetType: 'user',
+                          targetId: normalizedHandle,
+                          targetHandle: normalizedHandle,
+                          targetPreview: bio || displayName,
+                          reason: 'Compte signalé depuis le profil public',
+                        }),
+                      });
+                      if (res.ok) {
+                        showProfileToast('Compte signalé à la modération.');
+                      } else {
+                        showProfileToast('Signalement impossible pour le moment.');
+                      }
+                    } catch {
+                      showProfileToast('Erreur réseau lors du signalement.');
+                    }
+                  }}
+                  className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-[#FE2C55] hover:bg-[#FE2C55]/10 cursor-pointer"
+                >
+                  <Flag className="w-4 h-4" />
+                  <span>Signaler ce compte</span>
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              onClick={() => setOptionsMenuOpen(false)}
+              className="w-full h-11 rounded-2xl bg-white/10 hover:bg-white/15 text-sm font-bold text-white cursor-pointer"
+            >
+              Annuler
+            </button>
+          </div>
+        </div>
+      )}
+
+      {profileToast && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[80] px-4 py-2.5 rounded-full bg-neutral-900 border border-white/15 text-white text-xs font-semibold shadow-2xl whitespace-nowrap">
+          {profileToast}
+        </div>
       )}
     </div>
   );

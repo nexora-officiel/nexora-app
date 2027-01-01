@@ -125,6 +125,7 @@ interface ProfileViewProps {
   onToggleFollowHandle?: (handle: string, followed: boolean) => void;
   onToggleFriendHandle?: (handle: string, isFriend: boolean) => void;
   onStartChatWithPerson?: (person: CreatorDirectoryItem) => void;
+  onOpenCreatorProfile?: (handle: string) => void;
 }
 
 export type ProfileSubTab = 'videos' | 'drafts' | 'reposted' | 'saved' | 'liked';
@@ -164,6 +165,7 @@ export function ProfileView({
   onToggleFollowHandle,
   onToggleFriendHandle,
   onStartChatWithPerson,
+  onOpenCreatorProfile,
 }: ProfileViewProps) {
   const [subTab, setSubTab] = useState<ProfileSubTab>(initialSubTab || 'videos');
   const [socialModalTab, setSocialModalTab] = useState<
@@ -1978,7 +1980,16 @@ export function ProfileView({
                     className="p-3 rounded-2xl bg-[#1c1c24]/70 border border-white/10 space-y-2.5"
                   >
                     <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onOpenCreatorProfile) {
+                          setSocialModalTab(null);
+                          onOpenCreatorProfile(person.handle);
+                        }
+                      }}
+                      className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer hover:opacity-85 transition-opacity"
+                    >
                       <div className="w-10 h-10 rounded-full overflow-hidden bg-black flex items-center justify-center shrink-0">
                         {person.avatarUrl ? (
                           <img
@@ -1996,7 +2007,7 @@ export function ProfileView({
                       </div>
                       <div className="min-w-0">
                         <div className="text-xs font-bold text-white truncate inline-flex items-center gap-1 max-w-full">
-                          <span className="truncate">{person.displayName}</span>
+                          <span className="truncate hover:underline">{person.displayName}</span>
                           {person.isVerified && <VerifiedBadge size={12} />}
                         </div>
                         <div className="text-[11px] text-neutral-400 truncate">
@@ -2004,7 +2015,7 @@ export function ProfileView({
                           {person.isFollower ? ' · Vous suit' : ''}
                         </div>
                       </div>
-                    </div>
+                    </button>
 
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button

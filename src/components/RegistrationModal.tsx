@@ -5,6 +5,7 @@ import {
   Eye,
   EyeOff,
   HelpCircle,
+  Loader2,
   Lock,
   Mail,
   Phone,
@@ -139,6 +140,20 @@ function formatNormalizedPhone(raw: string, dialCode: string): string {
   return `${dialCode}${digits}`;
 }
 
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = 12000
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await apiFetch(url, { ...init, signal: controller.signal });
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
 export function RegistrationModal({
   initialDisplayName,
   initialCountry,
@@ -218,6 +233,23 @@ export function RegistrationModal({
   useBackHandler(countryPickerOpen, () => setCountryPickerOpen(false));
   useBackHandler(helpOpen, () => setHelpOpen(false));
   useBackHandler(screen !== 'landing', handleGoBack);
+
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key !== 'Escape') return;
+      if (helpOpen) {
+        setHelpOpen(false);
+      } else if (countryPickerOpen) {
+        setCountryPickerOpen(false);
+      } else if (screen !== 'landing') {
+        handleGoBack();
+      } else if (allowClose && onClose) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [helpOpen, countryPickerOpen, screen, allowClose, onClose, handleGoBack]);
 
   const activeCountry = useMemo(
     () => getCountryByCode(selectedCountry),
@@ -591,6 +623,7 @@ export function RegistrationModal({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (verifying) return;
     setErrorMsg('');
     setInfoMsg('');
     setShowCreateHint(false);
@@ -618,7 +651,7 @@ export function RegistrationModal({
       }
       setVerifying(true);
       try {
-        const res = await apiFetch('/api/auth/owner-login', {
+        const res = await fetchWithTimeout('/api/auth/owner-login', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ email: cleanEmail, password }),
@@ -743,7 +776,7 @@ export function RegistrationModal({
             };
 
       const doAuthRequest = () =>
-        apiFetch(endpoint, {
+        fetchWithTimeout(endpoint, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload),
@@ -751,12 +784,22 @@ export function RegistrationModal({
       let res: Response;
       try {
         res = await doAuthRequest();
-      } catch {
-        // Automatic single retry on brief mobile connection drop
-        await new Promise((r) => window.setTimeout(r, 450));
+      } catch (err) {
+        if (err instanceof DOMException && err.name === 'AbortError') {
+          setErrorMsg('La connexion prend trop de temps. Vérifiez votre réseau et réessayez.');
+          return;
+        }
+        // Retry once on brief connection drop ONLY for login (safe/idempotent)
+        if (screen === 'register') {
+          setErrorMsg('Connexion interrompue. Vérifiez votre réseau puis réessayez.');
+          return;
+        }
+        await new Promise((r) => window.setTimeout(r, 400));
         res = await doAuthRequest();
       }
-      const data = (await res.json().catch(() => null)) as {
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json')
+        ? ((await res.json().catch(() => null)) as {
         error?: string;
         ownerReserved?: boolean;
         token?: string;
@@ -778,7 +821,8 @@ export function RegistrationModal({
           identityVerifiedAt?: string;
           monetizationNotifyEnabled?: boolean;
         };
-      } | null;
+      } | null)
+        : null;
 
       if (!res.ok || !data?.user || !data.token) {
         if (data?.ownerReserved && screen === 'register') {
@@ -798,9 +842,13 @@ export function RegistrationModal({
         }
         setErrorMsg(
           data?.error ||
-            (screen === 'register'
-              ? 'Impossible de créer ce compte.'
-              : 'Identifiant ou mot de passe incorrect.')
+            (!contentType.includes('application/json') || res.redirected
+              ? 'Serveur momentanément inaccessible (redirection détectée). Rechargez la page puis réessayez.'
+              : res.status >= 500
+                ? 'Serveur temporairement indisponible. Réessayez dans quelques secondes.'
+                : screen === 'register'
+                  ? 'Impossible de créer ce compte.'
+                  : 'Identifiant ou mot de passe incorrect.')
         );
         return;
       }
@@ -838,8 +886,12 @@ export function RegistrationModal({
         monetizationNotifyEnabled: Boolean(data.user.monetizationNotifyEnabled),
         token: data.token,
       });
-    } catch {
-      setErrorMsg('Erreur réseau lors de la connexion.');
+    } catch (err) {
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setErrorMsg('Délai dépassé. Vérifiez votre connexion Internet puis réessayez.');
+      } else {
+        setErrorMsg('Erreur réseau lors de la connexion. Réessayez dans un instant.');
+      }
     } finally {
       setVerifying(false);
     }
@@ -994,7 +1046,7 @@ export function RegistrationModal({
               >
                 <Mail className="w-5 h-5 text-neutral-900 absolute left-5 shrink-0" />
                 <span className="truncate px-7 whitespace-nowrap">
-                  Continuer avec Gmail
+                  Continuer avec Gmail / @identifiant
                 </span>
                 {lastAuthMethod === 'email' && (
                   <span className="absolute -top-2.5 right-3 px-2.5 py-0.5 rounded-full bg-[#20D5EC] text-white text-[10px] font-bold shadow-xs">
@@ -1622,17 +1674,22 @@ export function RegistrationModal({
               <button
                 type="submit"
                 disabled={verifying}
-                className="w-full h-13 rounded-full bg-black hover:bg-neutral-900 disabled:opacity-50 text-white font-bold text-[15px] transition-colors cursor-pointer"
+                className="w-full h-13 rounded-full bg-black hover:bg-neutral-900 disabled:opacity-60 text-white font-bold text-[15px] transition-colors inline-flex items-center justify-center gap-2 cursor-pointer"
               >
-                {verifying
-                  ? 'Vérification...'
-                  : screen === 'owner'
-                    ? ownerClaimed === false
-                      ? 'Activer le compte Propriétaire'
-                      : 'Se connecter en tant que Propriétaire'
-                    : screen === 'register'
-                      ? 'Créer mon compte'
-                      : 'Connexion'}
+                {verifying && <Loader2 className="w-4 h-4 animate-spin" />}
+                <span>
+                  {verifying
+                    ? screen === 'register'
+                      ? 'Création du compte...'
+                      : 'Connexion...'
+                    : screen === 'owner'
+                      ? ownerClaimed === false
+                        ? 'Activer le compte Propriétaire'
+                        : 'Se connecter en tant que Propriétaire'
+                      : screen === 'register'
+                        ? 'Créer mon compte'
+                        : 'Connexion'}
+                </span>
               </button>
             </div>
           </div>

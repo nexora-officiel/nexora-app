@@ -62,6 +62,8 @@ interface LiveSocketBridge {
   activeViewerCount: number;
   activeLikesCount: number;
   activeTotalGiftUsd: number;
+  activeUniqueViewsCount?: number;
+  activeViewEarningsUsd?: number;
   activeGoal: LiveGoalState | null;
   activePoll: LivePollState | null;
   activeGame: LiveMiniGameState | null;
@@ -96,6 +98,7 @@ interface LiveRoomModalProps {
   liveSocket: LiveSocketBridge;
   onRequireAuth: () => void;
   onToggleFollowHost?: (hostHandle: string, nextFollowed: boolean) => void;
+  onOpenHostProfile?: (hostHandle: string) => void;
   onGiftCompleted?: () => void;
   onOpenGift?: () => void;
   onClose: () => void;
@@ -201,6 +204,7 @@ export function LiveRoomModal({
   liveSocket,
   onRequireAuth,
   onToggleFollowHost,
+  onOpenHostProfile,
   onGiftCompleted,
   onClose,
 }: LiveRoomModalProps) {
@@ -968,43 +972,57 @@ export function LiveRoomModal({
                 </h2>
                 <p className="text-sm text-neutral-400">
                   {mode === 'host'
-                    ? 'Tes cadeaux ont été crédités dans ton solde créateur (50 %).'
+                    ? 'Tes cadeaux (50 %) et tes gains sur les vues LIVE ont été crédités dans ton solde créateur.'
                     : 'Merci d’avoir regardé ce direct sur NEXORA.'}
                 </p>
               </div>
 
               {summary && (
-                <div className="grid grid-cols-2 gap-2.5 text-left">
-                  <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10">
-                    <span className="text-xs text-neutral-400 block">Durée</span>
-                    <span className="font-mono-num tabular-nums font-bold text-lg text-white mt-0.5 block">
-                      {formatDuration(summary.durationSec)}
-                    </span>
+                <div className="space-y-2.5 text-left">
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10">
+                      <span className="text-xs text-neutral-400 block">Durée</span>
+                      <span className="font-mono-num tabular-nums font-bold text-lg text-white mt-0.5 block">
+                        {formatDuration(summary.durationSec)}
+                      </span>
+                    </div>
+                    <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10">
+                      <span className="text-xs text-neutral-400 block">Pic spectateurs</span>
+                      <span className="font-mono-num tabular-nums font-bold text-lg text-[#25F4EE] mt-0.5 block">
+                        {summary.peakViewers}
+                      </span>
+                    </div>
+                    <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10">
+                      <span className="text-xs text-neutral-400 block">Vues uniques</span>
+                      <span className="font-mono-num tabular-nums font-bold text-lg text-white mt-0.5 block">
+                        {summary.uniqueViewsCount ?? summary.peakViewers}
+                      </span>
+                    </div>
+                    <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10">
+                      <span className="text-xs text-neutral-400 block">J&apos;aime reçus</span>
+                      <span className="font-mono-num tabular-nums font-bold text-lg text-[#FE2C55] mt-0.5 block">
+                        {summary.likesCount}
+                      </span>
+                    </div>
                   </div>
-                  <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10">
-                    <span className="text-xs text-neutral-400 block">Pic spectateurs</span>
-                    <span className="font-mono-num tabular-nums font-bold text-lg text-[#25F4EE] mt-0.5 block">
-                      {summary.peakViewers}
-                    </span>
-                  </div>
-                  <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10">
-                    <span className="text-xs text-neutral-400 block">J&apos;aime reçus</span>
-                    <span className="font-mono-num tabular-nums font-bold text-lg text-[#FE2C55] mt-0.5 block">
-                      {summary.likesCount}
-                    </span>
-                  </div>
-                  <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10">
-                    <span className="text-xs text-neutral-400 block">
-                      {mode === 'host' ? 'Tes gains (50 %)' : 'Cadeaux offerts'}
-                    </span>
-                    <span className="font-mono-num tabular-nums font-bold text-lg text-emerald-400 mt-0.5 block">
-                      {formatUsdAmount(
-                        mode === 'host'
-                          ? summary.totalGiftUsd * LIVE_GIFT_HOST_SHARE
-                          : summary.totalGiftUsd
-                      )}
-                    </span>
-                  </div>
+                  {mode === 'host' && (
+                    <div className="p-4 rounded-2xl bg-emerald-500/10 border border-emerald-400/25 flex items-center justify-between gap-3">
+                      <div>
+                        <span className="text-[11px] font-semibold text-emerald-300 uppercase tracking-wide block">
+                          Gains crédités (Cadeaux + Vues LIVE)
+                        </span>
+                        <span className="text-[11px] text-neutral-300 block mt-0.5">
+                          Cadeaux : {formatUsdAmount(summary.totalGiftUsd * LIVE_GIFT_HOST_SHARE)} · Vues :{' '}
+                          {formatUsdAmount(summary.totalViewEarningsUsd ?? 0)}
+                        </span>
+                      </div>
+                      <span className="font-mono-num tabular-nums font-extrabold text-xl text-emerald-400 shrink-0">
+                        {formatUsdAmount(
+                          summary.totalGiftUsd * LIVE_GIFT_HOST_SHARE + (summary.totalViewEarningsUsd ?? 0)
+                        )}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1130,27 +1148,38 @@ export function LiveRoomModal({
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0">
                   <div className="flex items-center gap-2 pl-1 pr-2.5 py-1 rounded-full bg-black/38 backdrop-blur-md min-w-0 max-w-[205px]">
-                    {hostMeta.hostAvatar ? (
-                      <img
-                        src={hostMeta.hostAvatar}
-                        alt={hostMeta.hostName}
-                        className="w-8 h-8 rounded-full object-cover object-center shrink-0 ring-[1.5px] ring-[#25F4EE]"
-                      />
-                    ) : (
-                      <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#20D5EC] to-[#FE2C55] flex items-center justify-center text-xs font-extrabold shrink-0">
-                        {(hostMeta.hostName || 'N').charAt(0).toUpperCase()}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (onOpenHostProfile && hostMeta.hostHandle) {
+                          onOpenHostProfile(hostMeta.hostHandle);
+                        }
+                      }}
+                      aria-label={`Voir le profil de ${hostMeta.hostName}`}
+                      className="flex items-center gap-2 min-w-0 text-left cursor-pointer"
+                    >
+                      {hostMeta.hostAvatar ? (
+                        <img
+                          src={hostMeta.hostAvatar}
+                          alt={hostMeta.hostName}
+                          className="w-8 h-8 rounded-full object-cover object-center shrink-0 ring-[1.5px] ring-[#25F4EE]"
+                        />
+                      ) : (
+                        <div className="w-8 h-8 rounded-full bg-gradient-to-br from-[#20D5EC] to-[#FE2C55] flex items-center justify-center text-xs font-extrabold shrink-0">
+                          {(hostMeta.hostName || 'N').charAt(0).toUpperCase()}
+                        </div>
+                      )}
+                      <div className="min-w-0 leading-tight">
+                        <p className="text-[13px] font-bold text-white truncate flex items-center gap-1">
+                          <span className="truncate">{hostMeta.hostName}</span>
+                          {hostMeta.hostVerified && <VerifiedBadge size={12} />}
+                        </p>
+                        <div className="flex items-center gap-1 text-[10.5px] text-white/90 font-mono-num tabular-nums whitespace-nowrap">
+                          <Heart className="w-2.5 h-2.5 text-white fill-white shrink-0" />
+                          <span>{liveSocket.activeLikesCount}</span>
+                        </div>
                       </div>
-                    )}
-                    <div className="min-w-0 leading-tight">
-                      <p className="text-[13px] font-bold text-white truncate flex items-center gap-1">
-                        <span className="truncate">{hostMeta.hostName}</span>
-                        {hostMeta.hostVerified && <VerifiedBadge size={12} />}
-                      </p>
-                      <div className="flex items-center gap-1 text-[10.5px] text-white/90 font-mono-num tabular-nums whitespace-nowrap">
-                        <Heart className="w-2.5 h-2.5 text-white fill-white shrink-0" />
-                        <span>{liveSocket.activeLikesCount}</span>
-                      </div>
-                    </div>
+                    </button>
                     {mode === 'viewer' && onToggleFollowHost && hostMeta.hostHandle !== currentUserHandle && (
                       <button
                         type="button"
@@ -1177,7 +1206,7 @@ export function LiveRoomModal({
                     )}
                   </div>
 
-                  {/* White pill with warm orange heart + real gift total count */}
+                  {/* White pill with warm orange heart + real gift + LIVE view earnings */}
                   <button
                     type="button"
                     onClick={() => {
@@ -1189,14 +1218,16 @@ export function LiveRoomModal({
                         setGiftTrayOpen(true);
                       }
                     }}
-                    title="Soutien & cadeaux LIVE"
+                    title="Soutien, cadeaux & gains LIVE"
                     className="h-8 px-2.5 rounded-full bg-white/95 text-neutral-900 text-[12px] font-bold inline-flex items-center gap-1 shadow-sm shrink-0 cursor-pointer active:scale-95 transition-transform tabular-nums"
                   >
                     <Heart className="w-4 h-4 text-[#FF9259] fill-[#FF9259] shrink-0" />
                     <span>
-                      {liveSocket.activeTotalGiftUsd > 0
-                        ? formatUsdAmount(mode === 'host' ? hostShareTotalUsd : liveSocket.activeTotalGiftUsd)
-                        : '0'}
+                      {mode === 'host'
+                        ? formatUsdAmount(hostShareTotalUsd + (liveSocket.activeViewEarningsUsd ?? 0))
+                        : liveSocket.activeTotalGiftUsd > 0
+                          ? formatUsdAmount(liveSocket.activeTotalGiftUsd)
+                          : '0'}
                     </span>
                   </button>
                 </div>

@@ -41,6 +41,7 @@ interface MessagesViewProps {
   onToggleFollowHandle?: (handle: string, followed: boolean) => void;
   onToggleFriendHandle?: (handle: string, isFriend: boolean) => void;
   onStartChatWithPerson?: (person: CreatorDirectoryItem) => void;
+  onOpenCreatorProfile?: (handle: string) => void;
   notifications?: AppNotification[];
   onMarkAllNotificationsRead?: () => void;
   onOpenNotificationVideo?: (videoId: string) => void;
@@ -65,6 +66,7 @@ export function MessagesView({
   onToggleFollowHandle,
   onToggleFriendHandle,
   onStartChatWithPerson,
+  onOpenCreatorProfile,
   notifications = [],
   onMarkAllNotificationsRead,
   onOpenNotificationVideo,
@@ -188,7 +190,11 @@ export function MessagesView({
       key={person.handle}
       className="px-4 py-3 flex items-center justify-between gap-2.5 hover:bg-neutral-50 transition-colors"
     >
-      <div className="flex items-center gap-2.5 min-w-0">
+      <button
+        type="button"
+        onClick={() => onOpenCreatorProfile?.(person.handle)}
+        className="flex items-center gap-2.5 min-w-0 text-left cursor-pointer hover:opacity-85 transition-opacity"
+      >
         <div className="w-10 h-10 rounded-full overflow-hidden bg-black border border-neutral-200 flex items-center justify-center shrink-0">
           {person.avatarUrl ? (
             <img
@@ -206,14 +212,14 @@ export function MessagesView({
         </div>
         <div className="min-w-0">
           <div className="text-xs font-bold text-neutral-950 truncate inline-flex items-center gap-1 max-w-full">
-            <span className="truncate">{person.displayName}</span>
+            <span className="truncate hover:underline">{person.displayName}</span>
             {person.isVerified && <VerifiedBadge size={12} />}
           </div>
           <div className="text-[11px] text-neutral-500 truncate">
             {person.handle}
           </div>
         </div>
-      </div>
+      </button>
 
       <div className="flex items-center gap-1.5 shrink-0">
         {onToggleFollowHandle && (
@@ -657,7 +663,15 @@ export function MessagesView({
                       n.read ? 'bg-black hover:bg-white/5' : 'bg-[#FE2C55]/10 hover:bg-[#FE2C55]/15'
                     }`}
                   >
-                    <div className="w-9 h-9 rounded-full overflow-hidden bg-[#1c1c24] border border-white/10 flex items-center justify-center shrink-0">
+                    <div
+                      onClick={(e) => {
+                        if (onOpenCreatorProfile && n.actorHandle) {
+                          e.stopPropagation();
+                          onOpenCreatorProfile(n.actorHandle);
+                        }
+                      }}
+                      className="w-9 h-9 rounded-full overflow-hidden bg-[#1c1c24] border border-white/10 flex items-center justify-center shrink-0 cursor-pointer"
+                    >
                       {n.actorAvatar ? (
                         <img src={n.actorAvatar} alt={n.actorName} className="w-full h-full object-cover" />
                       ) : (
@@ -668,7 +682,17 @@ export function MessagesView({
                     </div>
                     <div className="min-w-0 flex-1">
                       <p className="text-xs text-white leading-snug">
-                        <span className="font-bold">{n.actorName}</span>{' '}
+                        <span
+                          onClick={(e) => {
+                            if (onOpenCreatorProfile && n.actorHandle) {
+                              e.stopPropagation();
+                              onOpenCreatorProfile(n.actorHandle);
+                            }
+                          }}
+                          className="font-bold hover:underline cursor-pointer"
+                        >
+                          {n.actorName}
+                        </span>{' '}
                         <span className="text-neutral-300">{n.message}</span>
                       </p>
                       <p className="text-[10px] text-neutral-500 mt-0.5">{n.actorHandle}</p>
@@ -698,9 +722,17 @@ export function MessagesView({
                   >
                     <ArrowLeft className="w-5 h-5 text-white" />
                   </button>
-                  <div className="min-w-0">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isActiveThreadCreator && onOpenCreatorProfile) {
+                        onOpenCreatorProfile(activeThread.handle);
+                      }
+                    }}
+                    className={`min-w-0 text-left ${isActiveThreadCreator && onOpenCreatorProfile ? 'cursor-pointer hover:opacity-85' : 'cursor-default'}`}
+                  >
                     <div className="font-bold text-sm text-white truncate inline-flex items-center gap-1 max-w-full">
-                      <span className="truncate">{activeThread.name}</span>
+                      <span className="truncate hover:underline">{activeThread.name}</span>
                       {activeThreadPerson?.isVerified && (
                         <VerifiedBadge size={13} />
                       )}
@@ -708,7 +740,7 @@ export function MessagesView({
                     <div className="text-xs text-neutral-400 truncate">
                       {activeThread.handle}
                     </div>
-                  </div>
+                  </button>
                 </div>
 
                 {isActiveThreadCreator && (

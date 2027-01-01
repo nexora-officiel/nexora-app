@@ -49,6 +49,7 @@ import { getCountryByCode, isMonetizationEligibleCountry } from './data/countrie
 import { RegistrationModal } from './components/RegistrationModal';
 import { BottomNavBar } from './components/BottomNavBar';
 import { HomeFeedView } from './components/HomeFeedView';
+import { PublicCreatorProfilePage } from './components/PublicCreatorProfilePage';
 import type { StudioPanel } from './components/StudioView';
 import type { BackgroundPublishJob } from './components/CreateView';
 import type { ProfileSubTab } from './components/ProfileView';
@@ -317,6 +318,25 @@ export default function App() {
     promoteVideoId: string | null;
   }>({ open: false, tab: 'coins', promoteVideoId: null });
   const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [viewingCreatorHandle, setViewingCreatorHandle] = useState<string | null>(() => {
+    try {
+      const u = new URLSearchParams(window.location.search).get('u');
+      return u && u.trim() ? u.trim() : null;
+    } catch {
+      return null;
+    }
+  });
+  const openCreatorProfile = (handle: string) => {
+    const clean = handle.trim();
+    if (!clean) return;
+    if (isAuthenticated && clean.toLowerCase() === profile.handle.toLowerCase()) {
+      setViewingCreatorHandle(null);
+      setOpenedFromProfile(false);
+      setActiveTab('profile');
+      return;
+    }
+    setViewingCreatorHandle(clean);
+  };
   const [paymentToast, setPaymentToast] = useState<{
     type: 'success' | 'error';
     text: string;
@@ -394,7 +414,7 @@ export default function App() {
       if (storyViewerIndex !== null) depth += 1;
       if (activeLiveSession !== null) depth += 1;
       if (userPayModal.open) depth += 1;
-      if (accountModalOpen && profile.registered) depth += 1;
+      if (accountModalOpen) depth += 1;
       return depth;
     };
 
@@ -428,7 +448,7 @@ export default function App() {
       const s = backStateRef.current;
       handlingPopStateRef.current = true;
 
-      if (s.accountModalOpen && s.profileRegistered) {
+      if (s.accountModalOpen) {
         setAccountModalOpen(false);
         return;
       }
@@ -1345,7 +1365,11 @@ export default function App() {
   };
 
   const handleToggleFollowHandle = (handle: string, followed: boolean) => {
-    const hLower = handle.toLowerCase();
+    const cleanHandle = handle.startsWith('@') ? handle : `@${handle}`;
+    const hLower = cleanHandle.toLowerCase();
+    const prevVideos = videos;
+    const prevPeople = people;
+    const prevFollowingCount = profile.followingCount;
     const existingPerson = people.find((p) => p.handle.toLowerCase() === hLower);
     const delta =
       existingPerson !== undefined
@@ -1360,15 +1384,17 @@ export default function App() {
           ? 1
           : -1;
     setPeople((prev) =>
-      prev.map((p) =>
-        p.handle.toLowerCase() === hLower
-          ? {
-              ...p,
-              isFollowing: followed,
-              followersCount: Math.max(0, p.followersCount + delta),
-            }
-          : p
-      )
+      prev.some((p) => p.handle.toLowerCase() === hLower)
+        ? prev.map((p) =>
+            p.handle.toLowerCase() === hLower
+              ? {
+                  ...p,
+                  isFollowing: followed,
+                  followersCount: Math.max(0, p.followersCount + delta),
+                }
+              : p
+          )
+        : prev
     );
     setVideos((prev) =>
       prev.map((v) =>
@@ -1382,14 +1408,15 @@ export default function App() {
     authFetchWithRetry('/api/social/follow', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ handle, followed }),
+      body: JSON.stringify({ handle: cleanHandle, followed }),
     })
-      .then(({ res }) => (res && res.ok ? res.json() : null))
+      .then(({ res }) => (res && res.ok ? res.json() : Promise.reject(new Error('follow_failed'))))
       .then(
         (
           data: {
             people?: CreatorDirectoryItem[];
             followingCount?: number;
+            targetFollowersCount?: number;
           } | null
         ) => {
           if (data?.people) setPeople(data.people);
@@ -1398,7 +1425,14 @@ export default function App() {
           }
         }
       )
-      .catch(() => {});
+      .catch(() => {
+        setVideos(prevVideos);
+        setPeople(prevPeople);
+        setProfile((prev) => ({
+          ...prev,
+          followingCount: prevFollowingCount,
+        }));
+      });
   };
 
   const handleToggleFriendHandle = (handle: string, isFriend: boolean) => {
@@ -2910,6 +2944,7 @@ export default function App() {
               setOpenedFromProfile(false);
               setActiveTab('profile');
             }}
+            onOpenCreatorProfile={openCreatorProfile}
             onOpenFavorites={() => {
               setOpenedFromProfile(false);
               setProfileInitialSubTab('saved');
@@ -3062,6 +3097,7 @@ export default function App() {
               onToggleFollowHandle={handleToggleFollowHandle}
               onToggleFriendHandle={handleToggleFriendHandle}
               onStartChatWithPerson={handleStartChatWithPerson}
+              onOpenCreatorProfile={openCreatorProfile}
             />
           )}
 
@@ -3230,6 +3266,7 @@ export default function App() {
               onToggleFollowHandle={handleToggleFollowHandle}
               onToggleFriendHandle={handleToggleFriendHandle}
               onStartChatWithPerson={handleStartChatWithPerson}
+              onOpenCreatorProfile={openCreatorProfile}
               notifications={notifications}
               onMarkAllNotificationsRead={handleMarkAllNotificationsRead}
               onOpenNotificationVideo={(videoId) => {
@@ -3419,6 +3456,10 @@ export default function App() {
             liveSocket={liveSocket}
             onRequireAuth={() => setAccountModalOpen(true)}
             onToggleFollowHost={handleToggleFollowHandle}
+            onOpenHostProfile={(h) => {
+              setActiveLiveSession(null);
+              openCreatorProfile(h);
+            }}
             onGiftCompleted={() => {
               const normHandle = profile.handle.trim().toLowerCase();
               apiFetch(`/api/creator/ledger?handle=${encodeURIComponent(normHandle)}`)
@@ -3503,6 +3544,38 @@ export default function App() {
           );
         }}
       />
+
+      {/* Global Full-Screen Public Creator Profile Page — open anyone's profile from anywhere */}
+      {viewingCreatorHandle && (
+        <PublicCreatorProfilePage
+          creatorHandle={viewingCreatorHandle}
+          videos={videos}
+          people={people}
+          currentUserHandle={profile.handle}
+          originVideoId={focusedVideoId ?? undefined}
+          onClose={() => setViewingCreatorHandle(null)}
+          onSelectVideo={(vidId) => {
+            setViewingCreatorHandle(null);
+            setFocusedVideoId(vidId);
+            setHomeFeedTab('Pour toi');
+            setActiveTab('home');
+          }}
+          onToggleFollow={(handle, followed, fallbackVideoId) => {
+            if (handle) {
+              handleToggleFollowHandle(handle, followed);
+            } else if (fallbackVideoId) {
+              handleToggleFollow(fallbackVideoId);
+            }
+          }}
+          onOpenCreatorProfile={openCreatorProfile}
+          onStartChat={(person) => {
+            setViewingCreatorHandle(null);
+            handleStartChatWithPerson(person);
+          }}
+          blockedHandles={settings.blockedHandles}
+          onBlockHandle={handleBlockHandle}
+        />
+      )}
 
       {/* Optional Account Registration / Login Modal — never blocks watching videos on launch */}
       {accountModalOpen && (

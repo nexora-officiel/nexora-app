@@ -38,6 +38,7 @@ import {
   Subtitles,
   Trash2,
   TrendingUp,
+  User,
   UserCheck,
   UserMinus,
   UserPlus,
@@ -59,7 +60,7 @@ import {
   VideoPost,
   VideoQualityMode,
 } from '../types/nexora';
-import { NexoraAvatarCrest, VerifiedBadge } from './NexoraLogo';
+import { NEXORA_LOGO_URL, NexoraAvatarCrest, VerifiedBadge } from './NexoraLogo';
 import { PublicCreatorProfilePage } from './PublicCreatorProfilePage';
 import { SearchSheetModal } from './SearchSheetModal';
 import { HashtagDetailPage, SoundDetailPage } from './ExplorePages';
@@ -118,6 +119,7 @@ interface HomeFeedViewProps {
   onDeleteVideo: (videoId: string) => Promise<void> | void;
   onShareVideo: (videoId: string) => void;
   onOpenProfile: () => void;
+  onOpenCreatorProfile?: (handle: string) => void;
   onOpenFavorites?: () => void;
   onOpenStory?: (storyId: string) => void;
   onAddStoryClick?: () => void;
@@ -240,6 +242,7 @@ export function HomeFeedView({
   onDeleteVideo,
   onShareVideo,
   onOpenProfile,
+  onOpenCreatorProfile,
   onOpenFavorites,
   onOpenStory,
   onAddStoryClick,
@@ -384,6 +387,19 @@ export function HomeFeedView({
   const savedToastTimerRef = useRef<number | null>(null);
   const [suivisStoriesExpanded, setSuivisStoriesExpanded] = useState(false);
   const [viewingCreatorHandle, setViewingCreatorHandle] = useState<string | null>(null);
+  const openCreatorProfile = (handle: string) => {
+    const clean = handle.trim();
+    if (!clean) return;
+    if (isAuthenticated && clean.toLowerCase() === currentUserHandle.toLowerCase()) {
+      onOpenProfile();
+      return;
+    }
+    if (onOpenCreatorProfile) {
+      onOpenCreatorProfile(clean);
+    } else {
+      setViewingCreatorHandle(clean);
+    }
+  };
   const [activeIndex, setActiveIndex] = useState(0);
   const [isDocumentVisible, setIsDocumentVisible] = useState(
     typeof document !== 'undefined' ? document.visibilityState === 'visible' : true
@@ -432,10 +448,77 @@ export function HomeFeedView({
     videoId: string;
     commentId: string;
   } | null>(null);
+  const [commentBtnMenuVideo, setCommentBtnMenuVideo] = useState<VideoPost | null>(null);
+  const [commentActionTarget, setCommentActionTarget] = useState<{
+    video: VideoPost;
+    comment: VideoPost['comments'][number];
+    parentIdForReply: string;
+    isReply: boolean;
+  } | null>(null);
+  const commentBtnPressTimerRef = useRef<number | null>(null);
+  const commentBtnLongPressRef = useRef(false);
+  const commentRowPressTimerRef = useRef<number | null>(null);
+  const commentRowLongPressRef = useRef(false);
   const [busyAction, setBusyAction] = useState(false);
   const lastTimeUpdateRef = useRef<Record<string, { ts: number; pct: number }>>({});
 
+  useEffect(() => {
+    return () => {
+      if (commentBtnPressTimerRef.current !== null) {
+        window.clearTimeout(commentBtnPressTimerRef.current);
+      }
+      if (commentRowPressTimerRef.current !== null) {
+        window.clearTimeout(commentRowPressTimerRef.current);
+      }
+    };
+  }, []);
+
+  const clearCommentBtnTimer = () => {
+    if (commentBtnPressTimerRef.current !== null) {
+      window.clearTimeout(commentBtnPressTimerRef.current);
+      commentBtnPressTimerRef.current = null;
+    }
+  };
+
+  const startCommentBtnPress = (video: VideoPost) => {
+    clearCommentBtnTimer();
+    commentBtnLongPressRef.current = false;
+    commentBtnPressTimerRef.current = window.setTimeout(() => {
+      commentBtnLongPressRef.current = true;
+      try {
+        navigator.vibrate?.(25);
+      } catch {}
+      setCommentBtnMenuVideo(video);
+    }, 400);
+  };
+
+  const clearCommentRowTimer = () => {
+    if (commentRowPressTimerRef.current !== null) {
+      window.clearTimeout(commentRowPressTimerRef.current);
+      commentRowPressTimerRef.current = null;
+    }
+  };
+
+  const startCommentRowPress = (
+    video: VideoPost,
+    comment: VideoPost['comments'][number],
+    parentIdForReply: string,
+    isReply: boolean
+  ) => {
+    clearCommentRowTimer();
+    commentRowLongPressRef.current = false;
+    commentRowPressTimerRef.current = window.setTimeout(() => {
+      commentRowLongPressRef.current = true;
+      try {
+        navigator.vibrate?.(25);
+      } catch {}
+      setCommentActionTarget({ video, comment, parentIdForReply, isReply });
+    }, 400);
+  };
+
   useBackHandler(gridFullscreen, () => setGridFullscreen(false));
+  useBackHandler(Boolean(commentActionTarget), () => setCommentActionTarget(null));
+  useBackHandler(Boolean(commentBtnMenuVideo), () => setCommentBtnMenuVideo(null));
   useBackHandler(Boolean(commentDrawerVideoId), () => setCommentDrawerVideoId(null));
   useBackHandler(Boolean(longPressVideo), () => setLongPressVideo(null));
   useBackHandler(Boolean(shareModalVideo), () => setShareModalVideo(null));
@@ -606,6 +689,8 @@ export function HomeFeedView({
 
   const hasBlockingSheet = Boolean(
     commentDrawerVideoId ||
+      commentBtnMenuVideo ||
+      commentActionTarget ||
       shareModalVideo ||
       longPressVideo ||
       editingVideo ||
@@ -990,11 +1075,7 @@ export function HomeFeedView({
       const dy = e.clientY - swipeStartRef.current.y;
       if (dx < -78 && Math.abs(dy) < 55) {
         swipeProfileTriggeredRef.current = true;
-        if (isAuthenticated && video.authorHandle.toLowerCase() === currentUserHandle.toLowerCase()) {
-          onOpenProfile();
-        } else {
-          setViewingCreatorHandle(video.authorHandle);
-        }
+        openCreatorProfile(video.authorHandle);
       }
     }
     pointerStartRef.current = null;
@@ -1082,31 +1163,67 @@ export function HomeFeedView({
   };
 
   const triggerDownloadVideo = async (video: VideoPost) => {
-    showToast('Enregistrement de la vidéo sur votre appareil...');
+    const safeSlug = (video.authorHandle || 'nexora')
+      .replace(/^@/, '')
+      .replace(/[^a-zA-Z0-9_-]/g, '')
+      .slice(0, 24) || 'nexora';
 
-    // Local blob or dataUrl media
+    // Local blob or dataUrl media (unsaved/local preview)
     if (video.videoDataUrl) {
+      showToast('Enregistrement avec le logo NEXORA...');
       const a = document.createElement('a');
       a.href = video.videoDataUrl;
-      a.download = `nexora-${video.id}.webm`;
+      a.download = `nexora-${safeSlug}-${video.id}.webm`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       return;
     }
 
-    // Server-hosted video, image, or SVG -> dedicated attachment endpoint
+    // Server-hosted video, image, or SVG -> dedicated watermarked download endpoint
     if (video.videoUrl || video.imageUrl || video.svgMarkup) {
+      const isMediaVideo = Boolean(video.videoUrl);
+      showToast(
+        isMediaVideo
+          ? 'Ajout du logo NEXORA sur la vidéo...'
+          : 'Enregistrement avec le logo NEXORA...',
+        4500
+      );
+      const downloadUrl = `/api/feed/${encodeURIComponent(video.id)}/download`;
+      const isRestricted = video.visibility === 'private' || video.visibility === 'friends';
+      if (isRestricted) {
+        try {
+          const res = await apiFetch(downloadUrl);
+          if (!res.ok) {
+            showToast('Téléchargement impossible pour cette publication.');
+            return;
+          }
+          const blob = await res.blob();
+          const objUrl = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = objUrl;
+          a.download = `nexora-${safeSlug}-${video.id}${isMediaVideo ? '.mp4' : ''}`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          window.setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+          return;
+        } catch {
+          showToast('Erreur réseau pendant le téléchargement.');
+          return;
+        }
+      }
       const a = document.createElement('a');
-      a.href = `/api/feed/${encodeURIComponent(video.id)}/download`;
-      a.download = `nexora-${video.id}`;
+      a.href = downloadUrl;
+      a.download = `nexora-${safeSlug}-${video.id}${isMediaVideo ? '.mp4' : ''}`;
       document.body.appendChild(a);
       a.click();
       a.remove();
       return;
     }
 
-    // Text-only card fallback -> generate crisp PNG card to download
+    // Text-only card fallback -> generate crisp PNG card with real NEXORA logo + @handle watermark
+    showToast('Création de la carte avec le logo NEXORA...');
     try {
       const canvas = document.createElement('canvas');
       canvas.width = 720;
@@ -1115,21 +1232,76 @@ export function HomeFeedView({
       if (ctx) {
         ctx.fillStyle = '#0D0D12';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
-        ctx.fillStyle = '#FE2C55';
-        ctx.font = 'bold 42px sans-serif';
-        ctx.textAlign = 'center';
-        ctx.fillText('NEXORA', 360, 140);
+
         ctx.fillStyle = '#FFFFFF';
         ctx.font = 'bold 46px sans-serif';
+        ctx.textAlign = 'center';
         ctx.fillText(
           (video.textOverlay || video.description).slice(0, 42),
           360,
-          640
+          620
         );
+
+        // Load official NEXORA logo image for crisp bottom-right watermark
+        const logoImg = await new Promise<HTMLImageElement | null>((resolve) => {
+          const img = new Image();
+          img.crossOrigin = 'anonymous';
+          img.onload = () => resolve(img);
+          img.onerror = () => resolve(null);
+          img.src = NEXORA_LOGO_URL;
+        });
+
+        const handleLabel = video.authorHandle.startsWith('@')
+          ? video.authorHandle
+          : `@${video.authorHandle}`;
+
+        // Top-center brand header
+        if (logoImg) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.roundRect(245, 92, 54, 54, 14);
+          ctx.clip();
+          ctx.drawImage(logoImg, 245, 92, 54, 54);
+          ctx.restore();
+          ctx.fillStyle = '#FFFFFF';
+          ctx.font = 'bold 38px sans-serif';
+          ctx.textAlign = 'left';
+          ctx.fillText('NEXORA', 313, 132);
+        } else {
+          ctx.fillStyle = '#FE2C55';
+          ctx.font = 'bold 42px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.fillText('NEXORA', 360, 140);
+        }
+
+        // Bottom-right TikTok-style watermark badge (Logo + NEXORA + @handle)
+        ctx.font = '20px sans-serif';
+        const handleW = ctx.measureText(handleLabel).width;
+        const badgeTextW = Math.max(115, handleW);
+        const iconSize = 56;
+        const pad = 28;
+        const bx = canvas.width - pad - iconSize - 12 - badgeTextW;
+        const by = canvas.height - pad - iconSize;
+        if (logoImg) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.roundRect(bx, by, iconSize, iconSize, 13);
+          ctx.clip();
+          ctx.drawImage(logoImg, bx, by, iconSize, iconSize);
+          ctx.restore();
+        }
+        ctx.textAlign = 'left';
+        ctx.fillStyle = 'rgba(255,255,255,0.95)';
+        ctx.font = 'bold 26px sans-serif';
+        ctx.fillText('NEXORA', bx + iconSize + 12, by + 26);
+        ctx.fillStyle = 'rgba(255,255,255,0.88)';
+        ctx.font = '20px sans-serif';
+        ctx.fillText(handleLabel, bx + iconSize + 12, by + 50);
+
         const url = canvas.toDataURL('image/png');
         const a = document.createElement('a');
         a.href = url;
-        a.download = `nexora-${video.id}.png`;
+        a.download = `nexora-${safeSlug}-${video.id}.png`;
         document.body.appendChild(a);
         a.click();
         a.remove();
@@ -1671,7 +1843,11 @@ export function HomeFeedView({
                     key={person.handle}
                     className="p-3.5 rounded-2xl bg-neutral-900/90 border border-neutral-800 flex items-center justify-between gap-3"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => openCreatorProfile(person.handle)}
+                      className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer hover:opacity-85 transition-opacity"
+                    >
                       <div className="w-11 h-11 rounded-full overflow-hidden bg-black border border-neutral-700 flex items-center justify-center shrink-0">
                         {person.avatarUrl ? (
                           <img
@@ -1689,7 +1865,7 @@ export function HomeFeedView({
                       </div>
                       <div className="min-w-0">
                         <div className="flex items-center gap-1 min-w-0">
-                          <span className="font-display font-bold text-sm text-white truncate">
+                          <span className="font-display font-bold text-sm text-white truncate hover:underline">
                             {person.displayName}
                           </span>
                           {person.isVerified && <VerifiedBadge size={14} />}
@@ -1698,7 +1874,7 @@ export function HomeFeedView({
                           {person.handle} · {formatCompactCount(person.followersCount)} abonnés
                         </div>
                       </div>
-                    </div>
+                    </button>
 
                     <div className="flex items-center gap-1.5 shrink-0">
                       <button
@@ -2052,15 +2228,19 @@ export function HomeFeedView({
                       key={person.handle}
                       className="p-3 rounded-xl bg-neutral-900 border border-neutral-800 flex items-center justify-between gap-2"
                     >
-                      <div className="min-w-0">
-                        <div className="text-xs font-bold text-white truncate inline-flex items-center gap-1">
-                          <span className="truncate">{person.displayName}</span>
+                      <button
+                        type="button"
+                        onClick={() => openCreatorProfile(person.handle)}
+                        className="min-w-0 flex-1 text-left cursor-pointer hover:opacity-85"
+                      >
+                        <div className="text-xs font-bold text-white truncate inline-flex items-center gap-1 max-w-full">
+                          <span className="truncate hover:underline">{person.displayName}</span>
                           {person.isVerified && <VerifiedBadge size={12} />}
                         </div>
                         <div className="text-[11px] text-neutral-400 truncate">
                           {person.handle}
                         </div>
-                      </div>
+                      </button>
                       <div className="flex items-center gap-1.5 shrink-0">
                         <button
                           type="button"
@@ -2667,13 +2847,8 @@ export function HomeFeedView({
                             }
                           } else if (authorStory && onOpenStory) {
                             onOpenStory(authorStory.id);
-                          } else if (
-                            video.authorHandle.toLowerCase() ===
-                            currentUserHandle.toLowerCase()
-                          ) {
-                            onOpenProfile();
                           } else {
-                            setViewingCreatorHandle(video.authorHandle);
+                            openCreatorProfile(video.authorHandle);
                           }
                         }}
                         aria-label={
@@ -2753,11 +2928,37 @@ export function HomeFeedView({
                       </span>
                     </button>
 
-                    {/* 3. Commentaire */}
+                    {/* 3. Commentaire (appuyer = ouvrir, maintenir = menu rapide style TikTok) */}
                     <button
                       type="button"
-                      onClick={() => setCommentDrawerVideoId(video.id)}
-                      className="min-w-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-90 transition-transform"
+                      onClick={() => {
+                        if (commentBtnLongPressRef.current) {
+                          commentBtnLongPressRef.current = false;
+                          return;
+                        }
+                        setCommentDrawerVideoId(video.id);
+                      }}
+                      onPointerDown={(e) => {
+                        e.stopPropagation();
+                        startCommentBtnPress(video);
+                      }}
+                      onPointerUp={(e) => {
+                        e.stopPropagation();
+                        clearCommentBtnTimer();
+                      }}
+                      onPointerCancel={clearCommentBtnTimer}
+                      onPointerLeave={clearCommentBtnTimer}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        clearCommentBtnTimer();
+                        try {
+                          navigator.vibrate?.(25);
+                        } catch {}
+                        setCommentBtnMenuVideo(video);
+                      }}
+                      aria-label="Commentaires (maintenir pour options rapides)"
+                      className="min-w-[44px] flex flex-col items-center justify-center gap-0.5 cursor-pointer active:scale-90 transition-transform select-none"
                     >
                       <TTFeedCommentIcon className="w-[34px] h-[34px] text-white drop-shadow-[0_1px_4px_rgba(0,0,0,0.65)]" />
                       <span className="text-[11.5px] font-semibold font-mono-num drop-shadow-[0_1px_3px_rgba(0,0,0,0.75)]">
@@ -2865,14 +3066,7 @@ export function HomeFeedView({
                         type="button"
                         onClick={(e) => {
                           e.stopPropagation();
-                          if (
-                            video.authorHandle.toLowerCase() ===
-                            currentUserHandle.toLowerCase()
-                          ) {
-                            onOpenProfile();
-                          } else {
-                            setViewingCreatorHandle(video.authorHandle);
-                          }
+                          openCreatorProfile(video.authorHandle);
                         }}
                         className="font-display font-bold text-[15px] text-white hover:underline cursor-pointer inline-flex items-center gap-1"
                       >
@@ -2945,11 +3139,7 @@ export function HomeFeedView({
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                if (tok.toLowerCase() === currentUserHandle.toLowerCase()) {
-                                  onOpenProfile();
-                                } else {
-                                  setViewingCreatorHandle(tok);
-                                }
+                                openCreatorProfile(tok);
                               }}
                               className="font-semibold text-[#25F4EE] hover:underline cursor-pointer"
                             >
@@ -3283,7 +3473,23 @@ export function HomeFeedView({
                   return (
                   <div
                     key={c.id}
-                    className={`p-3 rounded-xl border ${
+                    onPointerDown={() =>
+                      startCommentRowPress(currentVideo, c, c.parentId || c.id, Boolean(c.parentId))
+                    }
+                    onPointerUp={clearCommentRowTimer}
+                    onPointerCancel={clearCommentRowTimer}
+                    onPointerMove={clearCommentRowTimer}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      clearCommentRowTimer();
+                      setCommentActionTarget({
+                        video: currentVideo,
+                        comment: c,
+                        parentIdForReply: c.parentId || c.id,
+                        isReply: Boolean(c.parentId),
+                      });
+                    }}
+                    className={`p-3 rounded-xl border select-none transition-colors active:bg-white/10 ${
                       pinnedFlag
                         ? 'bg-[#FE2C55]/10 border-[#FE2C55]/40'
                         : 'bg-neutral-900 border-neutral-800/80'
@@ -3291,7 +3497,13 @@ export function HomeFeedView({
                   >
                     <div className="flex items-center justify-between text-xs gap-2">
                       <span className="font-semibold text-white inline-flex items-center gap-1.5 flex-wrap">
-                        <span>{c.authorHandle}</span>
+                        <button
+                          type="button"
+                          onClick={() => openCreatorProfile(c.authorHandle)}
+                          className="hover:underline cursor-pointer text-left"
+                        >
+                          {c.authorHandle}
+                        </button>
                         {pinnedFlag && (
                           <span className="px-1.5 py-0.2 rounded bg-white/15 text-white text-[10px] font-bold inline-flex items-center gap-0.5">
                             <Pin className="w-2.5 h-2.5" />
@@ -3515,17 +3727,42 @@ export function HomeFeedView({
                     return (
                     <div
                       key={c.id}
+                      onPointerDown={() =>
+                        startCommentRowPress(commentVideo, c, parentIdForReply, isReply)
+                      }
+                      onPointerUp={clearCommentRowTimer}
+                      onPointerCancel={clearCommentRowTimer}
+                      onPointerMove={clearCommentRowTimer}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        clearCommentRowTimer();
+                        setCommentActionTarget({
+                          video: commentVideo,
+                          comment: c,
+                          parentIdForReply,
+                          isReply,
+                        });
+                      }}
                       className={
                         isReply
-                          ? 'ml-6 pl-3 border-l-2 border-white/15 space-y-1 pt-1'
+                          ? 'ml-6 pl-3 border-l-2 border-white/15 space-y-1 pt-1 select-none active:bg-white/5 rounded-r-lg'
                           : pinnedFlag
-                            ? 'space-y-1 p-2.5 rounded-xl bg-[#FE2C55]/10 border border-[#FE2C55]/35'
-                            : 'space-y-1'
+                            ? 'space-y-1 p-2.5 rounded-xl bg-[#FE2C55]/10 border border-[#FE2C55]/35 select-none active:bg-[#FE2C55]/15'
+                            : 'space-y-1 py-1 px-1 -mx-1 rounded-xl select-none active:bg-white/5'
                       }
                     >
                       <div className="flex items-center justify-between text-xs text-neutral-400">
                         <span className="font-semibold text-white inline-flex items-center gap-1.5 flex-wrap">
-                          <span>{c.authorHandle}</span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setCommentDrawerVideoId(null);
+                              openCreatorProfile(c.authorHandle);
+                            }}
+                            className="hover:underline cursor-pointer text-left"
+                          >
+                            {c.authorHandle}
+                          </button>
                           {pinnedFlag && (
                             <span className="px-1.5 py-0.2 rounded bg-white/15 text-white text-[10px] font-bold inline-flex items-center gap-0.5">
                               <Pin className="w-2.5 h-2.5" />
@@ -3865,6 +4102,321 @@ export function HomeFeedView({
                 Supprimer
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Quick Comments Button Long-Press Menu (TikTok-style) */}
+      {commentBtnMenuVideo && (
+        <div
+          onClick={() => setCommentBtnMenuVideo(null)}
+          className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-[2px] flex items-end justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-[#121216] border-t sm:border border-white/10 text-white rounded-t-3xl sm:rounded-3xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-3 shadow-2xl animate-sheet-up"
+          >
+            <div className="sm:hidden w-10 h-1 rounded-full bg-white/20 mx-auto" />
+            <div className="flex items-center justify-between gap-2 px-1">
+              <div className="min-w-0">
+                <p className="text-[14px] font-bold text-white truncate">
+                  Commentaires · {formatCompactCount(commentBtnMenuVideo.commentsCount)}
+                </p>
+                <p className="text-[11px] text-neutral-400 truncate">
+                  Réaction rapide sur la vidéo de {commentBtnMenuVideo.authorHandle}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCommentBtnMenuVideo(null)}
+                aria-label="Fermer"
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4 text-white" />
+              </button>
+            </div>
+
+            {/* Quick Emoji Reactions (1 tap sends a real comment) */}
+            <div className="grid grid-cols-6 gap-2 py-1">
+              {['❤️', '😂', '🔥', '👏', '😍', '😮'].map((emoji) => (
+                <button
+                  key={emoji}
+                  type="button"
+                  onClick={() => {
+                    const targetVideo = commentBtnMenuVideo;
+                    setCommentBtnMenuVideo(null);
+                    if (!isAuthenticated) {
+                      onRequireAuth();
+                      return;
+                    }
+                    onAddComment(targetVideo.id, emoji);
+                    showToast(`Commentaire ${emoji} envoyé !`);
+                  }}
+                  className="h-12 rounded-2xl bg-[#1c1c24] hover:bg-[#2a2a35] active:scale-90 transition-transform text-2xl flex items-center justify-center cursor-pointer border border-white/5"
+                  aria-label={`Commenter ${emoji}`}
+                >
+                  {emoji}
+                </button>
+              ))}
+            </div>
+
+            {/* Action rows */}
+            <div className="rounded-2xl bg-[#1c1c24] border border-white/10 overflow-hidden divide-y divide-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  const vidId = commentBtnMenuVideo.id;
+                  setCommentBtnMenuVideo(null);
+                  setCommentDrawerVideoId(vidId);
+                }}
+                className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-white hover:bg-white/5 cursor-pointer"
+              >
+                <MessageCircle className="w-4 h-4 text-[#25F4EE]" />
+                <span>Écrire un commentaire</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const vid = commentBtnMenuVideo;
+                  setCommentBtnMenuVideo(null);
+                  setShareModalVideo(vid);
+                }}
+                className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-white hover:bg-white/5 cursor-pointer"
+              >
+                <Share2 className="w-4 h-4 text-neutral-300" />
+                <span>Partager cette vidéo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const vid = commentBtnMenuVideo;
+                  setCommentBtnMenuVideo(null);
+                  void triggerNativeOrCopyShare(vid.id, true);
+                }}
+                className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-white hover:bg-white/5 cursor-pointer"
+              >
+                <Copy className="w-4 h-4 text-neutral-300" />
+                <span>Copier le lien</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const vid = commentBtnMenuVideo;
+                  setCommentBtnMenuVideo(null);
+                  openCreatorProfile(vid.authorHandle);
+                }}
+                className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-white hover:bg-white/5 cursor-pointer"
+              >
+                <User className="w-4 h-4 text-neutral-300" />
+                <span>Voir le profil de {commentBtnMenuVideo.authorHandle}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setCommentBtnMenuVideo(null)}
+              className="w-full h-11 rounded-2xl bg-white/10 hover:bg-white/15 text-sm font-bold text-white cursor-pointer"
+            >
+              Annuler
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Individual Comment Long-Press Action Sheet (TikTok-style) */}
+      {commentActionTarget && (
+        <div
+          onClick={() => setCommentActionTarget(null)}
+          className="fixed inset-0 z-[75] bg-black/70 backdrop-blur-[2px] flex items-end justify-center p-0 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md bg-[#121216] border-t sm:border border-white/10 text-white rounded-t-3xl sm:rounded-3xl p-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] space-y-3 shadow-2xl animate-sheet-up"
+          >
+            <div className="sm:hidden w-10 h-1 rounded-full bg-white/20 mx-auto" />
+            <div className="px-2 py-1.5 rounded-2xl bg-[#1c1c24]/80 border border-white/10 space-y-0.5">
+              <p className="text-xs font-bold text-[#25F4EE]">
+                {commentActionTarget.comment.authorHandle}
+              </p>
+              <p className="text-xs text-neutral-200 line-clamp-2">
+                {commentActionTarget.comment.text}
+              </p>
+            </div>
+
+            <div className="rounded-2xl bg-[#1c1c24] border border-white/10 overflow-hidden divide-y divide-white/10">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = commentActionTarget;
+                  setCommentActionTarget(null);
+                  setCommentDrawerVideoId(target.video.id);
+                  setReplyTarget({
+                    parentId: target.parentIdForReply,
+                    handle: target.comment.authorHandle,
+                  });
+                  setCommentInput('');
+                }}
+                className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-white hover:bg-white/5 cursor-pointer"
+              >
+                <MessageCircle className="w-4 h-4 text-neutral-200" />
+                <span>Répondre</span>
+              </button>
+
+              {onReplyCommentWithVideo && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = commentActionTarget;
+                    setCommentActionTarget(null);
+                    setCommentDrawerVideoId(null);
+                    onReplyCommentWithVideo({
+                      commentId: target.comment.id,
+                      authorHandle: target.comment.authorHandle,
+                      text: target.comment.text,
+                    });
+                  }}
+                  className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-white hover:bg-white/5 cursor-pointer"
+                >
+                  <Video className="w-4 h-4 text-[#FE2C55]" />
+                  <span>Répondre avec une vidéo</span>
+                </button>
+              )}
+
+              {onLikeComment && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = commentActionTarget;
+                    setCommentActionTarget(null);
+                    onLikeComment(target.video.id, target.comment.id);
+                  }}
+                  className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-white hover:bg-white/5 cursor-pointer"
+                >
+                  <Heart
+                    className={`w-4 h-4 ${
+                      commentActionTarget.comment.isLiked
+                        ? 'text-[#FE2C55] fill-[#FE2C55]'
+                        : 'text-neutral-200'
+                    }`}
+                  />
+                  <span>
+                    {commentActionTarget.comment.isLiked ? 'Retirer le j’aime' : 'Aimer'}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={async () => {
+                  const text = commentActionTarget.comment.text;
+                  setCommentActionTarget(null);
+                  try {
+                    await navigator.clipboard.writeText(text);
+                    showToast('Commentaire copié !');
+                  } catch {
+                    showToast('Copie impossible sur cet appareil.');
+                  }
+                }}
+                className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-white hover:bg-white/5 cursor-pointer"
+              >
+                <Copy className="w-4 h-4 text-neutral-200" />
+                <span>Copier</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const handle = commentActionTarget.comment.authorHandle;
+                  setCommentActionTarget(null);
+                  setCommentDrawerVideoId(null);
+                  openCreatorProfile(handle);
+                }}
+                className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-white hover:bg-white/5 cursor-pointer"
+              >
+                <User className="w-4 h-4 text-neutral-200" />
+                <span>Voir le profil</span>
+              </button>
+
+              {!commentActionTarget.isReply && canPinComment(commentActionTarget.video) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = commentActionTarget;
+                    setCommentActionTarget(null);
+                    void handleTogglePinComment(target.video.id, target.comment.id);
+                  }}
+                  className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-white hover:bg-white/5 cursor-pointer"
+                >
+                  <Pin className="w-4 h-4 text-[#25F4EE]" />
+                  <span>
+                    {isCommentPinned(commentActionTarget.video, commentActionTarget.comment)
+                      ? 'Désépingler'
+                      : 'Épingler ce commentaire'}
+                  </span>
+                </button>
+              )}
+
+              {canDeleteComment(
+                commentActionTarget.video,
+                commentActionTarget.comment.authorHandle
+              ) ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = commentActionTarget;
+                    setCommentActionTarget(null);
+                    setConfirmDeleteComment({
+                      videoId: target.video.id,
+                      commentId: target.comment.id,
+                    });
+                  }}
+                  className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-[#FE2C55] hover:bg-[#FE2C55]/10 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                  <span>Supprimer</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const target = commentActionTarget;
+                    setCommentActionTarget(null);
+                    try {
+                      const res = await apiFetch('/api/reports', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({
+                          targetType: 'comment',
+                          targetId: `${target.video.id}:${target.comment.id}`,
+                          targetHandle: target.comment.authorHandle,
+                          targetPreview: target.comment.text.slice(0, 140),
+                          reason: 'Commentaire signalé par un utilisateur',
+                        }),
+                      });
+                      if (res.ok) {
+                        showToast('Commentaire signalé à la modération.');
+                      } else {
+                        showToast('Signalement impossible pour le moment.');
+                      }
+                    } catch {
+                      showToast('Erreur réseau lors du signalement.');
+                    }
+                  }}
+                  className="w-full h-12 px-4 flex items-center gap-3 text-left text-[14px] font-semibold text-[#FE2C55] hover:bg-[#FE2C55]/10 cursor-pointer"
+                >
+                  <Flag className="w-4 h-4" />
+                  <span>Signaler</span>
+                </button>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setCommentActionTarget(null)}
+              className="w-full h-11 rounded-2xl bg-white/10 hover:bg-white/15 text-sm font-bold text-white cursor-pointer"
+            >
+              Annuler
+            </button>
           </div>
         </div>
       )}
@@ -4641,12 +5193,13 @@ export function HomeFeedView({
         </div>
       )}
 
-      {/* Full-Screen Public Creator Profile Page matching Video 1 */}
-      {viewingCreatorHandle && (
+      {/* Full-Screen Public Creator Profile Page (local fallback when not lifted to App) */}
+      {!onOpenCreatorProfile && viewingCreatorHandle && (
         <PublicCreatorProfilePage
           creatorHandle={viewingCreatorHandle}
           videos={videos}
           people={people}
+          currentUserHandle={currentUserHandle}
           originVideoId={currentVideo?.id}
           onClose={() => setViewingCreatorHandle(null)}
           onSelectVideo={(vidId) => {
@@ -4665,6 +5218,7 @@ export function HomeFeedView({
               onToggleFollow(fallbackVideoId);
             }
           }}
+          onOpenCreatorProfile={(h) => setViewingCreatorHandle(h)}
           onStartChat={onStartChatWithPerson}
           onShareVideo={(vid) => setShareModalVideo(vid)}
         />
@@ -4690,11 +5244,7 @@ export function HomeFeedView({
           }}
           onSelectAccount={(handle) => {
             setSearchOpen(false);
-            if (handle.toLowerCase() === currentUserHandle.toLowerCase()) {
-              onOpenProfile();
-            } else {
-              setViewingCreatorHandle(handle);
-            }
+            openCreatorProfile(handle);
           }}
           onToggleFollowHandle={onToggleFollowHandle}
         />
